@@ -158,15 +158,15 @@ struct ExtensionResponseDelivery: Sendable {
         _ storage: borrowing LockedRequestStorage, in profile: ExtensionRequestProfile, record: ExtensionRequestProfile.Record
     ) -> StoredResponse {
         guard !profile.deferredEthereumRequests.contains(record.handle) else { return .unavailable }
-        guard case .completed(_, let stored, _) = record.state else { return .pending }
-        if var retention = record.recoveredReceipt {
+        guard case .completed(let completion) = record.state else { return .pending }
+        if var retention = completion.recoveredReceipt {
             guard let expired = try? storage.recoveredReceiptExpired(&retention, record: record, now: store.clock()) else { return .unavailable }
             if expired { return .missing }
         } else if profile.expiredResponses.contains(record.handle) {
             // A missing profile reply lets the poller check the journal's longer receipt window.
             return record.nonceIssuanceGeneration == nil ? .expired : .missing
         }
-        return .ready(profile.state, record.purpose, stored)
+        return .ready(profile.state, record.purpose, completion.response)
     }
 
     func confirmResponseStatus(

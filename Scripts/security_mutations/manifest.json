@@ -81,8 +81,8 @@
         }
       ],
       "witness": {
-        "selector": "WalletAuthorityTests/ExtensionBridgeStoredRequestTests/testScopedRevocationFailurePreventsSourceWriteAndReleasesTransactionLock",
-        "file": "Packages/WalletRuntime/Tests/WalletAuthorityTests/ExtensionBridgeStoredRequestTests.swift",
+        "selector": "WalletAuthorityTests/StoredRequestRevocationTests/testScopedRevocationFailurePreventsSourceWriteAndReleasesTransactionLock",
+        "file": "Packages/WalletRuntime/Tests/WalletAuthorityTests/StoredRequests/StoredRequestRevocationTests.swift",
         "marker": "SECURITY-MUTATION[revocation.before-source-write]"
       }
     },

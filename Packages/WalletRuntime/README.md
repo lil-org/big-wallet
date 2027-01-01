@@ -268,6 +268,14 @@ A pre-broadcast abandonment releases the operation lock and allows another autom
 
 ### Execution and recovery
 
+[`ExtensionRequestProfile.Record`](Sources/WalletAuthority/ExtensionRequestProfile+Record.swift)
+owns transitions between pending, claimed, broadcast-prepared and completed
+requests. A claim keeps the nonce bound to the original review separate from
+the replacement selected for a retry. Only a completed record can retain an
+unpublished settlement or a recovered receipt. The
+[record codec](Sources/WalletAuthority/ExtensionRequestProfile+RecordCoding.swift)
+checks the stored fields against the phase before constructing the record.
+
 Claiming a request reserves ownership. Privileged work requires consent bound to
 the current review, stored request and authority revisions. The store issues a
 one-use execution permit for account grants, signing and network additions.

@@ -71,9 +71,8 @@ extension EthereumNonceJournal {
                 if withoutEvidence { profile.ethereumRequestsWithoutEvidence.insert(record.handle) }
             case .checkpoint(let claimID, let outcome, _):
                 if case .broadcastPrepared = record.state { continue }
-                guard let request = record.state.request, let data = responses.ethereumJournalResponse(outcome, id: record.id) else { return nil }
-                profile.state.records[index].state = .broadcastPrepared(claimID: claimID, request: request,
-                    recoveryResponse: data, approval: record.claimedApproval?.broadcast ?? .ordinary)
+                guard let data = responses.ethereumJournalResponse(outcome, id: record.id),
+                      profile.state.records[index].recoverBroadcast(claimID: claimID, recoveryResponse: data) else { return nil }
                 changed = true
             case .expired:
                 guard ownerReleased(record.handle) else {
@@ -145,11 +144,11 @@ extension EthereumNonceJournal {
             guard entry.requestFingerprint == record.requestFingerprint, entry.enqueueAttempt == record.enqueueAttempt,
                   entry.responseOwnerDigest == record.responseOwnerDigest
             else { return .deferred(withoutEvidence: false) }
-            if case .completed(_, let stored, _) = record.state {
-                guard let verified = entry.completedReceipt(stored) else { return .deferred(withoutEvidence: false) }
+            if case .completed(let completion) = record.state {
+                guard let verified = entry.completedReceipt(completion.response) else { return .deferred(withoutEvidence: false) }
                 receipt = verified
-            } else if case .broadcastPrepared(let claimID, _, let stored, _) = record.state {
-                guard claimID == entry.claimID, let json = ExtensionRequestProfileCodec.responseJSON(stored, id: handle.id),
+            } else if case .broadcastPrepared(let claim, let stored, _) = record.state {
+                guard claim.id == entry.claimID, let json = ExtensionRequestProfileCodec.responseJSON(stored, id: handle.id),
                       let hash = ExtensionRequestProfileCodec.checkpointHash(in: json, allowResult: entry.reachedCheckpoint),
                       entry.outcome.transactionHash.map({ $0 == hash }) != false else { return .deferred(withoutEvidence: false) }
                 preparedHash = hash
@@ -265,8 +264,8 @@ extension EthereumNonceJournal {
                     guard let uptime = try? currentUptime() else { return false }
                     let previousStart = receipt.protectedAtUptime
                     let elapsed = Self.elapsedTime(since: &receipt.protectedAtUptime, at: uptime)
-                    if receipt.protectedAtUptime != previousStart {
-                        profile.state.records[index].pendingEthereumSettlement = receipt
+                    if receipt.protectedAtUptime != previousStart,
+                       profile.state.records[index].updatePendingSettlement(receipt) {
                         timerChanged = true
                     }
                     return Self.responseRecoveryExpired(deadline, elapsed: elapsed, now: clock())
@@ -283,7 +282,7 @@ extension EthereumNonceJournal {
             }
         }
         guard !removable.isEmpty, files.synchronizeFileLocked(at: storage.indexURL) else { return timerChanged }
-        for index in removable { profile.state.records[index].pendingEthereumSettlement = nil }
+        for index in removable { _ = profile.state.records[index].updatePendingSettlement(nil) }
         return true
     }
 

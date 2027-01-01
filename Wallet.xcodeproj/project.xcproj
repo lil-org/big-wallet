@@ -1220,7 +1220,98 @@
             "Tests visionOS/compile-sources",
           ],
         }, {
+          "path": "PopupTestSupport.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
           "path": "PopupRequestSessionsTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupSelectionTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupAdmissionTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupPersistenceTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupAuthenticationTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupSigningTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupReviewRestorationTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupCatalogTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupTransactionApprovalTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupTransactionRecoveryTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupTransactionSessionTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "PopupTransactionEditingTests.swift",
+          "target-membership": [
+            "Tests macOS/compile-sources",
+            "Tests iOS/compile-sources",
+            "Tests visionOS/compile-sources",
+          ],
+        }, {
+          "path": "ApprovalExecutionTests.swift",
           "target-membership": [
             "Tests macOS/compile-sources",
             "Tests iOS/compile-sources",
@@ -1235,6 +1326,9 @@
           ],
         },
         { "path": "NativeApprovalCoordinatorTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "NativeApprovalFinalizerTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "NativeAgentIdentityTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
+        { "path": "NativeApprovalDispatchTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
         { "path": "NativeAccountSelectionViewControllerTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
         { "path": "AccountsListViewControllerTests.swift", "target-membership": [ "Tests macOS/compile-sources" ] },
         { "path": "AccountListTestSupport.swift", "target-membership": [ "Tests macOS/compile-sources" ] },

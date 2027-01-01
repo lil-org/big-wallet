@@ -161,16 +161,11 @@ struct ExtensionRequestProfileCodec: Sendable {
                   }) ?? true else {
                 return nil
             }
-            if let claimed = record.claimedReviewNonce {
-                switch record.state {
-                case .claimed, .broadcastPrepared: break
-                default: return nil
+            if record.hasReplacementNonce {
+                if let reviewed = record.boundReplacementNonce {
+                    guard reviewed.isValid, reviewed.popupDraft != nil ||
+                          record.replacementNonce.map({ $0.networkDigest == reviewed.networkDigest }) != false else { return nil }
                 }
-                guard claimed.isValid, claimed.popupDraft != nil || record.replacementNonce.map({ $0.networkDigest == claimed.networkDigest }) != false else {
-                    return nil
-                }
-            }
-            if record.claimedReviewNonce != nil || record.replacementNonce != nil {
                 guard record.replacementNonce?.isValid != false, record.authorizedAccount?.coin == .ethereum,
                       let payload = record.state.request, case .ethereum(let body) = payload.body,
                       body.method == .signTransaction else { return nil }
@@ -192,13 +187,13 @@ struct ExtensionRequestProfileCodec: Sendable {
                 }
             }
             if let receipt = record.pendingEthereumSettlement {
-                guard record.nonceIssuanceGeneration != nil, case .completed = record.state,
+                guard record.nonceIssuanceGeneration != nil,
                       receipt.protectedAtUptime.isFinite, receipt.protectedAtUptime >= 0,
                       ExtensionBridge.admissionDeadlineDisposition(receipt.settlement.admissionDeadline, now: record.admissionCreatedAt) == .admissible
                 else { return nil }
             }
             if let retention = record.recoveredReceipt {
-                guard record.nonceIssuanceGeneration != nil, case .completed = record.state,
+                guard record.nonceIssuanceGeneration != nil,
                       retention.protectedAtUptime.map({ $0.isFinite && $0 >= 0 }) != false,
                       ExtensionBridge.admissionDeadlineDisposition(retention.admissionDeadline, now: record.admissionCreatedAt) == .admissible else { return nil }
             }
@@ -207,11 +202,8 @@ struct ExtensionRequestProfileCodec: Sendable {
                       record.purpose == .init(provider: decoded.provider, name: decoded.name),
                       record.pendingEthereumSettlement?.settlement.matches(decoded, encoded: responseData) != false else { return nil }
             }
-            switch record.state {
-            case .completed(let since, _, _):
-                guard since >= record.createdAt else { return nil }
-            case .pending, .claimed, .broadcastPrepared:
-                break
+            if case .completed(let completion) = record.state {
+                guard completion.since >= record.createdAt else { return nil }
             }
         }
         return ValidatedProfile(state: profile)

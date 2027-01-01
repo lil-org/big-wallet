@@ -5,7 +5,7 @@ import {BOOTSTRAP_TOOL_NAMES, createManifest as staticManifest} from "../test_ma
 import {executionStage, parseTestEnumeration} from "../test_discovery.mjs";
 import {auditNativeResult, auditResults} from "../result_audit.mjs";
 
-import {auditFixtureSelection, resolvedFixtureManifest as createManifest} from "./discovery_support.mjs";
+import {auditFixtureSelection, resolvedFixtureManifest as createManifest, supplementAppEnumeration} from "./discovery_support.mjs";
 
 const job = payload => ({version: 1, runId: "app-inventory", vmId: "fixture-vm", kind: "run", profile: "all",
     payload: {stages: ["test"], configuration: "Debug", onlyTesting: [], ...payload},
@@ -51,6 +51,7 @@ test("unqualified app selectors match actual methods even outside a critical sui
     for (const [platform, file] of [["macos", "xcode27_2_app_enumeration.json"], ["ios", "xcode27_2_ios_app_enumeration.json"]]) {
         const stage = app.find(stage => stage.nativeDiscovery.platform === platform);
         const output = JSON.parse(readFileSync(new URL(`./fixtures/${file}`, import.meta.url)));
+        supplementAppEnumeration(output, platform);
         const ids = parseTestEnumeration(output, {...stage.nativeDiscovery, testPlan: output.values[0].testPlan});
         const execution = executionStage(stage, ids, {plan: {path: "/fixture/expected.xctestrun"}});
         if (platform === "macos") { assert.equal(execution, null); }

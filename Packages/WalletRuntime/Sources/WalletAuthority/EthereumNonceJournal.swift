@@ -61,8 +61,8 @@ final class EthereumNonceJournal: Sendable {
     }
 
     func observeReleasedOwnerLocked(_ record: ExtensionRequestProfile.Record) {
-        guard case .broadcastPrepared(let claimID, let request, _, _) = record.state, request.provider == .ethereum else { return }
-        observeReleasedOwnerLocked(handle: record.handle, claimID: claimID)
+        guard case .broadcastPrepared(let claim, _, _) = record.state, claim.payload.provider == .ethereum else { return }
+        observeReleasedOwnerLocked(handle: record.handle, claimID: claim.id)
     }
 
     func observeReleasedOwnerLocked(handle: RequestHandle, claimID: UUID) {
@@ -70,11 +70,11 @@ final class EthereumNonceJournal: Sendable {
     }
 
     func persistNotSubmittedLocked(transactionHash: String, record: ExtensionRequestProfile.Record) -> Data? {
-        guard case .broadcastPrepared(let claimID, let payload, _, _) = record.state else { return nil }
-        let response = EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: payload.request(for: record)).markingApprovalCommitted()
+        guard case .broadcastPrepared(let claim, _, _) = record.state else { return nil }
+        let response = EthereumDappRequestProcessor.transactionNotSubmittedResponse(to: claim.payload.request(for: record)).markingApprovalCommitted()
         guard let data = responses.exactResponseData(response),
               updateBroadcastLocked(.notSubmitted(transactionHash: transactionHash, fingerprint: record.requestFingerprint, response: data),
-                                    handle: record.handle, claimID: claimID) else { return nil }
+                                    handle: record.handle, claimID: claim.id) else { return nil }
         return data
     }
 
@@ -291,7 +291,7 @@ final class EthereumNonceJournal: Sendable {
                     if record.handle != entry.owner { return record.state.isActive && entry.phase != .reserved }
                     guard record.requestFingerprint == entry.requestFingerprint else { return false }
                     switch record.state {
-                    case .broadcastPrepared(let claimID, _, _, _): return claimID == entry.claimID
+                    case .broadcastPrepared(let claim, _, _): return claim.id == entry.claimID
                     case .pending, .claimed: return entry.phase != .reserved
                     case .completed: return record.pendingEthereumSettlement != nil
                     }

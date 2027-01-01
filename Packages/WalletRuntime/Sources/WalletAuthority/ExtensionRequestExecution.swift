@@ -119,7 +119,7 @@ struct ExtensionRequestExecution: Sendable {
             pendingWallDeadline = record.approvalCutoff
         }
         switch record.state {
-        case .pending(_, let approval):
+        case .pending(_, let approval, _):
             guard let request else { return nil }
             let queuedApproval: ExtensionBridge.Snapshot.QueuedApproval
             switch approval {
@@ -131,7 +131,7 @@ struct ExtensionRequestExecution: Sendable {
             state = .queued(request: request, approval: queuedApproval)
         case .claimed, .broadcastPrepared:
             guard let request else { return nil }
-            if case .claimed(let id, _, _) = record.state { activeClaimID = id }
+            if case .claimed(let claim, _) = record.state { activeClaimID = claim.id }
             state = .approving(
                 request: request,
                 nativeApproval: record.nativeApproval.map {
@@ -165,7 +165,7 @@ struct ExtensionRequestExecution: Sendable {
     ) -> ExtensionBridge.ApprovalClaimResult {
         store.withRecoveredRecord(handle, missing: .missing, unavailable: .unavailable) { storage, profile, index in
             switch profile.state.records[index].state {
-            case .pending(_, let approval):
+            case .pending(_, let approval, _):
                 guard case .unowned = approval else {
                     return .executing
                 }
@@ -218,7 +218,7 @@ struct ExtensionRequestExecution: Sendable {
         let approvedAt = consent.approvedAt
         return store.withRecoveredRecord(handle, missing: .missing, unavailable: .unavailable) { storage, profile, index in
             switch profile.state.records[index].state {
-            case .pending(_, let pendingApproval):
+            case .pending(_, let pendingApproval, _):
                 guard case .delivered(let receipt) = pendingApproval,
                       receipt == consent.nativeReceipt,
                       consent.binding.matchesRequest(profile.state.records[index]) else { return .ownershipLost }
@@ -294,10 +294,9 @@ struct ExtensionRequestExecution: Sendable {
                     return .retryablePersistenceFailure
                 }
                 guard let index = boundRecordIndex(for: claim.binding, in: profile.state),
-                      case .claimed(let claimID, _, .ordinary) = profile.state.records[index].state,
-                      claim.matches(handle: claim.handle, value: claimID) else { return .ownershipLost }
-                profile.state.records[index].replacementNonce = claim.replacementNonceAfterAuthenticationCancellation
-                guard profile.state.records[index].restorePendingClaim(),
+                      case .claimed(let current, .ordinary) = profile.state.records[index].state,
+                      claim.matches(handle: claim.handle, value: current.id) else { return .ownershipLost }
+                guard profile.state.records[index].returnToReview(replacementNonce: claim.replacementNonceAfterAuthenticationCancellation),
                       storage.writeProfile(profile) else { return .retryablePersistenceFailure }
                 claim.releaseUnapproved()
                 storage.removeOperationLock(handle: claim.handle)
@@ -325,16 +324,16 @@ struct ExtensionRequestExecution: Sendable {
                       at: now, isCancelled: Task.isCancelled
                   ),
                   now < claim.request.admissionDeadline else { return .ownershipLost }
-            if preservingReplacementNonce || profile.state.records[index].replacementNonce != nil || profile.state.records[index].claimedReviewNonce != nil {
-                let replacement = ReplacementNonce(consent: consent)
+            var replacement: ReplacementNonce?
+            if preservingReplacementNonce || profile.state.records[index].hasReplacementNonce {
+                replacement = ReplacementNonce(consent: consent)
                 guard case .transaction(let execution) = consent.decision,
                       execution.review.approvedAccount == profile.state.records[index].authorizedAccount,
                       execution.review.nonceIsAutomatic || replacement != nil else { return .ownershipLost }
-                profile.state.records[index].replacementNonce = replacement
             }
             claim.lifecycle.nativeConsent?.invalidateAuthorization()
             consent.invalidateAuthorization()
-            guard profile.state.records[index].returnToReview(),
+            guard profile.state.records[index].returnToReview(replacementNonce: replacement),
                   storage.writeProfile(profile) else {
                 return .retryablePersistenceFailure
             }
@@ -408,8 +407,8 @@ struct ExtensionRequestExecution: Sendable {
         at now: Date,
         isCancelled: Bool
     ) -> Bool {
-        guard case .claimed(let claimID, _, _) = record.state,
-              claim.matches(handle: record.handle, value: claimID),
+        guard case .claimed(let current, _) = record.state,
+              claim.matches(handle: record.handle, value: current.id),
               claim.binding.matches(record),
               !claim.deadline.hasElapsed,
               now < record.approvalDeadline(now: now, continuousTime: store.continuousTime()),
@@ -459,9 +458,8 @@ struct ExtensionRequestExecution: Sendable {
                     let acquired = try storage.reserveNonce(key: key, automatic: review.nonceIsAutomatic,
                         record: record, admissionDeadline: claim.request.admissionDeadline,
                         claimID: claim.lifecycle.value, held: lockFile)
-                    if (!acquired || record.replacementNonce != nil || record.claimedReviewNonce != nil),
-                       record.replacementNonce != latest {
-                        profile.state.records[index].replacementNonce = latest
+                    if (!acquired || record.hasReplacementNonce), record.replacementNonce != latest {
+                        guard profile.state.records[index].confirmReplacementNonce(latest) else { return .ownershipLost }
                         if !storage.writeProfile(profile) {
                             guard !acquired, let latest, let saved = record.replacementNonce,
                                   saved.nonce == latest.nonce, saved.networkDigest == latest.networkDigest else { return .retryablePersistenceFailure }
@@ -532,8 +530,8 @@ struct ExtensionRequestExecution: Sendable {
                     return .ownershipLost
                 }
                 guard storage.writeProfile(profile, failureRecovery: .none) else { return .retryablePersistenceFailure }
-            case .broadcastPrepared(let claimID, _, let existing, _):
-                guard claim.matches(handle: permit.handle, value: claimID),
+            case .broadcastPrepared(let current, let existing, _):
+                guard claim.matches(handle: permit.handle, value: current.id),
                       existing == responseData else { return .ownershipLost }
                 guard storage.synchronizeProfile(permit.handle.profileIdentifier) else {
                     return .retryablePersistenceFailure
@@ -577,8 +575,8 @@ struct ExtensionRequestExecution: Sendable {
                       profile.state.records[index].nativeDeliveryReceipt == claim.nativeReceipt,
                       authorizesCurrentClaim(claim, record: profile.state.records[index], in: profile.state, at: now, isCancelled: Task.isCancelled)
                 else { return .ownershipLost }
-                profile.state.records[index].replacementNonce = permit.approval.replacementNonce
-                guard profile.state.records[index].returnToReview(), storage.writeProfile(profile)
+                guard profile.state.records[index].returnToReview(replacementNonce: permit.approval.replacementNonce),
+                      storage.writeProfile(profile)
                 else { return .retryablePersistenceFailure }
                 permit.releaseLease()
                 storage.removeOperationLock(handle: claim.handle)
@@ -602,8 +600,8 @@ struct ExtensionRequestExecution: Sendable {
                       record.replacementNonce == pendingNonce else { return .ownershipLost }
             case .completed:
                 break
-            case .claimed(let claimID, _, _), .broadcastPrepared(let claimID, _, _, _):
-                return claim.matches(handle: record.handle, value: claimID) && claim.binding.matches(record)
+            case .claimed(let current, _), .broadcastPrepared(let current, _, _):
+                return claim.matches(handle: record.handle, value: current.id) && claim.binding.matches(record)
                     ? .retryablePersistenceFailure
                     : .ownershipLost
             }
@@ -932,17 +930,10 @@ struct ExtensionRequestExecution: Sendable {
         if profile.deferredEthereumRequests.contains(claim.handle) {
             guard let checkpoint = claim.lifecycle.checkpointedBroadcast else { return .finished(.retryablePersistenceFailure) }
             guard profile.ethereumRequestsWithoutEvidence.contains(claim.handle) else { return .retry }
-            guard case .ethereum = checkpoint.transaction, let payload = record.state.request,
+            guard case .ethereum = checkpoint.transaction,
                   let fallback = checkpoint.recoveryCompletion(for: permit)?.response(for: permit),
-                  let data = store.responses.exactResponseData(fallback) else { return .finished(.ownershipLost) }
-            switch record.state {
-            case .pending, .claimed:
-                record.state = .broadcastPrepared(claimID: claim.lifecycle.value, request: payload,
-                    recoveryResponse: data, approval: record.claimedApproval?.broadcast ?? .ordinary)
-            case .broadcastPrepared(let claimID, _, let recovery, _):
-                guard claimID == claim.lifecycle.value, recovery == data else { return .finished(.ownershipLost) }
-            case .completed: return .finished(.ownershipLost)
-            }
+                  let data = store.responses.exactResponseData(fallback),
+                  record.recoverBroadcast(claimID: claim.lifecycle.value, recoveryResponse: data) else { return .finished(.ownershipLost) }
         }
         switch record.state {
         case .claimed:
@@ -976,9 +967,9 @@ struct ExtensionRequestExecution: Sendable {
             return .finished(publishCompletion(storage, profile: &profile, index: index, responseData: responseData, completedAt: completedAt) {
                 permit.releaseLease()
             })
-        case .broadcastPrepared(let claimID, _, let recoveryResponse, _):
+        case .broadcastPrepared(let current, let recoveryResponse, _):
             guard claim.lifecycle.hasActiveApprovedOwnership,
-                  claim.matches(handle: record.handle, value: claimID),
+                  claim.matches(handle: record.handle, value: current.id),
                   let request = profile.request(for: record),
                   let responseData = store.responses.boundedResponseData(
                       response, request: request, recoveryResponseData: recoveryResponse
@@ -993,7 +984,8 @@ struct ExtensionRequestExecution: Sendable {
             return .finished(publishCompletion(storage, profile: &profile, index: index, responseData: responseData, completedAt: store.clock()) {
                 permit.releaseLease()
             })
-        case .completed(_, let stored, _):
+        case .completed(let completion):
+            let stored = completion.response
             var noncePersisted = false
             if claim.lifecycle.checkpointedBroadcast != nil, response.provider == .ethereum {
                 guard let data = store.responses.boundedResponseData(response, request: permit.request),
@@ -1072,10 +1064,11 @@ struct ExtensionRequestExecution: Sendable {
                 guard case .state(var profile) = storage.observeProfile(profileIdentifier: binding.handle.profileIdentifier),
                       let index = profile.state.records.firstIndex(where: binding.matchesRequest),
                       profile.state.records[index].nonceIssuanceGeneration != nil,
-                      case .completed(_, let stored, _) = profile.state.records[index].state
+                      case .completed(let completion) = profile.state.records[index].state
                 else { return (try? storage.settleVerifiedBroadcast(settlement, for: binding)) != nil }
+                let stored = completion.response
                 var confirmed = settlement
-                let prior = profile.state.records[index].pendingEthereumSettlement?.settlement
+                let prior = completion.pendingEthereumSettlement?.settlement
                 let digest = Data(SHA256.hash(data: stored))
                 let matchesPrior = prior?.outcome == .uncertain && prior?.unknownResponseDigest == digest &&
                     prior?.claimID == settlement.claimID && prior?.transactionHash == settlement.transactionHash &&

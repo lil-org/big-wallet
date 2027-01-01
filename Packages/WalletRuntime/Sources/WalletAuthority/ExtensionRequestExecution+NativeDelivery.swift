@@ -56,11 +56,11 @@ extension ExtensionRequestExecution {
             guard let index = profile.state.records.firstIndex(where: { $0.handle == handle }) else {
                 return .ownershipLost
             }
-            if case .completed(_, let response, _) = profile.state.records[index].state {
+            if case .completed(let completion) = profile.state.records[index].state {
                 guard storage.synchronizeProfile(handle.profileIdentifier) else {
                     return .retryablePersistenceFailure
                 }
-                if let terminal = ExtensionRequestProfileCodec.decodeResponseData(response, id: handle.id),
+                if let terminal = ExtensionRequestProfileCodec.decodeResponseData(completion.response, id: handle.id),
                    case .error(let error) = terminal.payload,
                    error == ProviderResponseError.approvalInterrupted.rendered(using: store.responses.messages) {
                     return .interrupted

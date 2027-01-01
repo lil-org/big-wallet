@@ -3,6 +3,36 @@ export const RUNTIME_MODULES = ["WalletDomain", "WalletNetworking", "WalletAutho
 export const isCompileOnlyTarget = selector => selector === "ApprovalCrashWorker" || RUNTIME_MODULES.includes(selector);
 export const APP_TEST_TARGETS = {macos: "Tests macOS", ios: "Tests iOS", visionos: "Tests visionOS"};
 const platforms = Object.keys(APP_TEST_TARGETS);
+const approvalSuites = {
+    PopupRequestSessionsTests: platforms,
+    PopupSelectionTests: platforms,
+    PopupAdmissionTests: platforms,
+    PopupPersistenceTests: platforms,
+    PopupAuthenticationTests: platforms,
+    PopupSigningTests: platforms,
+    PopupReviewRestorationTests: platforms,
+    PopupCatalogTests: platforms,
+    PopupTransactionApprovalTests: platforms,
+    PopupTransactionRecoveryTests: platforms,
+    PopupTransactionSessionTests: platforms,
+    PopupTransactionEditingTests: platforms,
+    ApprovalExecutionTests: platforms,
+    NativeApprovalFinalizerTests: ["macos"],
+    NativeAgentIdentityTests: ["macos"],
+    NativeApprovalDispatchTests: ["macos"],
+};
+const storedRequestSuites = [
+    "StoredRequestAdmissionTests", "StoredRequestAgentLaunchTests", "StoredRequestBroadcastTests",
+    "StoredRequestCapacityTests", "StoredRequestChainAdditionTests", "StoredRequestChainSwitchTests",
+    "StoredRequestClaimTests", "StoredRequestDeadlineTests", "StoredRequestDurabilityTests",
+    "StoredRequestExecutionTests", "StoredRequestImmediateCompletionTests", "StoredRequestMaintenanceTests",
+    "StoredRequestManualSwitchTests", "StoredRequestNativeClaimTests", "StoredRequestNativeDeliveryTests",
+    "StoredRequestNetworkRepairTests", "StoredRequestNonceRecoveryTests", "StoredRequestNonceReservationTests",
+    "StoredRequestNotificationTests", "StoredRequestPayloadTests", "StoredRequestPermissionRecoveryTests",
+    "StoredRequestPermissionTests", "StoredRequestProfileValidationTests", "StoredRequestReceiptRecoveryTests",
+    "StoredRequestReplacementNonceTests", "StoredRequestReplayTests", "StoredRequestResponseTests",
+    "StoredRequestRevocationTests", "StoredRequestRuntimeIdentityTests",
+];
 export const APP_TEST_CLASS_PLATFORMS = {
     AccountPreviewStateTests: ["macos"],
     AccountsListViewControllerTests: ["macos"],
@@ -12,7 +42,7 @@ export const APP_TEST_CLASS_PLATFORMS = {
     MobileWalletAccessTests: ["ios", "visionos"],
     NativeApprovalCoordinatorTests: ["macos"],
     NativeAccountSelectionViewControllerTests: ["macos"],
-    PopupRequestSessionsTests: platforms,
+    ...approvalSuites,
     TransactionApprovalCoordinatorTests: ["macos"],
     PasswordStorageTests: platforms,
     SecretHandlingTests: ["macos"],
@@ -35,13 +65,15 @@ export const TSAN_FOCUS = {
     },
     extended: {
         runtime: [
-            "WalletAuthorityTests/DurableProfilePersistenceTests", "WalletAuthorityTests/ExtensionBridgeStoredRequestTests",
+            "WalletAuthorityTests/DurableProfilePersistenceTests",
+            ...storedRequestSuites.map(name => `WalletAuthorityTests/${name}`),
             "WalletAuthorityTests/NativeApprovalCoordinatorTests", "WalletAuthorityTests/TransactionApprovalCoordinatorTests",
             "WalletAuthorityTests/WalletAuthorityRevocationLedgerTests", "WalletAuthorityTests/WalletsManagerPrivateKeyImportTests",
         ],
         app: [
             "Tests macOS/AccountsListViewControllerTests", "Tests macOS/NativeAccountSelectionViewControllerTests",
-            "Tests macOS/NativeApprovalCoordinatorTests", "Tests macOS/PopupRequestSessionsTests",
+            "Tests macOS/NativeApprovalCoordinatorTests",
+            ...Object.keys(approvalSuites).map(name => `Tests macOS/${name}`),
             "Tests macOS/TransactionApprovalCoordinatorTests",
         ],
     },

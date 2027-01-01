@@ -310,7 +310,7 @@ final class HarnessPersistence: Sendable {
                 let current = try profile()
                 guard let record = current.state.records.first(where: { $0.handle == handle }), record.configurationKey == origin,
                       record.enqueueAttempt == attempt, record.requestFingerprint == row.requestFingerprint,
-                      case .claimed(let claimID, _, _) = record.state, claimID == row.claimID, row.phase == "reserved",
+                      case .claimed(let claim, _) = record.state, claim.id == row.claimID, row.phase == "reserved",
                       let data = Data(base64Encoded: saved),
                       let prior = codec.decodeProfile(data, expectedIdentifier: handle.profileIdentifier, recoverAuthority: false)?.profile,
                       prior.state.authorityEpoch == current.state.authorityEpoch,
@@ -630,18 +630,18 @@ final class HarnessPersistence: Sendable {
             let claimID: UUID
             var nonceDisposition: String?
             switch (previous.state, current.state) {
-            case (.pending, .claimed(let id, _, .ordinary)) where operation == "claim" && identity["popupTransactionReview"].bool == true:
+            case (.pending, .claimed(let claim, .ordinary)) where operation == "claim" && identity["popupTransactionReview"].bool == true:
                 boundary = "ethereum.popupNonceClaim"
-                claimID = id
-            case (.claimed(let id, _, .ordinary), .claimed(let currentID, _, .ordinary))
-                where operation == "authorize" && id == currentID && previous.replacementNonce != current.replacementNonce:
+                claimID = claim.id
+            case (.claimed(let claim, .ordinary), .claimed(let updated, .ordinary))
+                where operation == "authorize" && claim.id == updated.id && previous.replacementNonce != current.replacementNonce:
                 boundary = "ethereum.popupNonceConfirmed"
-                claimID = id
-            case (.claimed(let id, _, .ordinary), .pending):
+                claimID = claim.id
+            case (.claimed(let claim, .ordinary), .pending):
                 boundary = "ethereum.popupClaimReleased"
-                claimID = id
-                if commandClaim == id, operation == "returnToReview" { nonceDisposition = "confirmed" }
-                else if commandClaim == id, operation == "abandon", identity["discardPopupNonce"].bool == true { nonceDisposition = "restored" }
+                claimID = claim.id
+                if commandClaim == claim.id, operation == "returnToReview" { nonceDisposition = "confirmed" }
+                else if commandClaim == claim.id, operation == "abandon", identity["discardPopupNonce"].bool == true { nonceDisposition = "restored" }
                 else { nonceDisposition = "preserved" }
             default: return nil
             }
@@ -663,14 +663,14 @@ final class HarnessPersistence: Sendable {
         let after = try PropertyListDecoder().decode(ExtensionRequestProfile.State.self, from: data)
         guard before.profileIdentifier == handle.profileIdentifier, after.profileIdentifier == handle.profileIdentifier,
               let oldRecord = before.records.first(where: { $0.handle == handle }),
-              case .claimed(_, let request, _) = oldRecord.state,
+              case .claimed(let claim, _) = oldRecord.state,
               let record = after.records.first(where: { $0.handle == handle }),
               record.configurationKey == oldRecord.configurationKey, record.requestFingerprint == oldRecord.requestFingerprint,
-              case .completed(_, let responseData, _) = record.state,
-              let response = ExtensionRequestProfileCodec.decodeResponseData(responseData, id: handle.id),
+              case .completed(let completion) = record.state,
+              let response = ExtensionRequestProfileCodec.decodeResponseData(completion.response, id: handle.id),
               response.approvalCommitted, case .result = response.payload,
-              ["requestAccounts", "connect", "switchAccount"].contains(request.name), response.name == request.name,
-              response.provider == (request.provider == .unknown && request.name == "switchAccount" ? .multiple : request.provider) else { return }
+              ["requestAccounts", "connect", "switchAccount"].contains(claim.payload.name), response.name == claim.payload.name,
+              response.provider == (claim.payload.provider == .unknown && claim.payload.name == "switchAccount" ? .multiple : claim.payload.provider) else { return }
         let digest = Self.profileDigest(data)
         let proof = HarnessValue.object([
             "handle": harnessHandle(handle), "executionID": .string(executionID),
@@ -741,8 +741,8 @@ final class HarnessPersistence: Sendable {
               url.lastPathComponent == "\(handle.profileIdentifier?.uuidString.lowercased() ?? "default").state",
               let record = profile.records.first(where: { $0.handle == handle }),
               record.configurationKey == proof["configurationKey"].string,
-              case .completed(_, let responseData, _) = record.state,
-              let response = ExtensionRequestProfileCodec.decodeResponseData(responseData, id: handle.id),
+              case .completed(let completion) = record.state,
+              let response = ExtensionRequestProfileCodec.decodeResponseData(completion.response, id: handle.id),
               response.approvalCommitted, case .result = response.payload else {
             throw HarnessError.invalid("Published grant does not match its candidate")
         }

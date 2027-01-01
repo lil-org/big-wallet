@@ -9,6 +9,7 @@ import {RunArtifactError, executionStage, parseTestEnumeration, readRecordedDisc
 import {auditNativeResult} from "../result_audit.mjs";
 import {APP_TEST_CLASS_PLATFORMS, APP_TEST_TARGETS, RUNTIME_TEST_TARGETS} from "../test_policy.mjs";
 import {ASAN_RUNTIME_TESTS} from "../test_manifest.mjs";
+import {supplementAppEnumeration} from "./discovery_support.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/xcode27_2_runtime_enumeration.json", import.meta.url), "utf8"));
 const policy = {runtime: true, targets: RUNTIME_TEST_TARGETS, testPlan: "WalletRuntime-Package", scheme: "WalletRuntime-Package",
@@ -111,8 +112,9 @@ test("critical app suites remain independent discovery obligations", () => {
 test("mobile Xcode empty-class markers never count as executable or satisfy a selector", () => {
     const value = JSON.parse(readFileSync(new URL("./fixtures/xcode27_2_ios_app_enumeration.json", import.meta.url), "utf8"));
     const mobile = {...policy, runtime: false, platform: "ios", targets: ["Tests iOS"], testPlan: "Tests iOS"};
+    const syntheticCount = supplementAppEnumeration(value, mobile.platform);
     const identifiers = parseTestEnumeration(value, mobile);
-    assert.equal(identifiers.length, 330);
+    assert.equal(identifiers.length, 330 + syntheticCount);
     assert.deepEqual(resolveTestSelection(identifiers, {...mobile, selectors: ["CustomNetworkPackagingTests"]}).matchedSelectors, []);
     const marker = value.values[0].enabledTests.find(test => test.identifier === "Tests iOS/CustomNetworkPackagingTests");
     value.values[0].enabledTests.push(marker);

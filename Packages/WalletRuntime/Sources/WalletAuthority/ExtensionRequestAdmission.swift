@@ -288,7 +288,7 @@ struct ExtensionRequestAdmission: Sendable {
             approvalCutoff: approvalCutoff,
             approvalLifetime: approvalCutoff.timeIntervalSince(admissionNow),
             createdAt: admissionNow,
-            state: .pending(request: boundRequest.payload, approval: .unowned),
+            state: .pending(request: boundRequest.payload, approval: .unowned, replacementNonce: nil),
             nativeDeliveryNonce: .init(value: nativeDeliveryNonceValue)
         )
         if let immediateResponseData {

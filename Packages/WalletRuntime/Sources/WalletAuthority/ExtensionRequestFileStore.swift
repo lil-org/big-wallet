@@ -699,12 +699,12 @@ struct LockedRequestStorage: ~Copyable {
         guard profile.interruptNativeRecord(at: index, now: store.clock(), responses: store.responses),
               writeProfile(profile) else { return .retryablePersistenceFailure }
         defer { removeOperationLock(handle: record.handle) }
-        guard case .broadcastPrepared(let claimID, let request, let stored, _) = record.state else { return .interrupted }
-        if request.provider == .ethereum,
+        guard case .broadcastPrepared(let claim, let stored, _) = record.state else { return .interrupted }
+        if claim.payload.provider == .ethereum,
            let json = ExtensionRequestProfileCodec.responseJSON(stored, id: record.id),
            let hash = ExtensionRequestProfileCodec.checkpointHash(in: json),
            store.responses.ethereumJournalResponse(.uncertain(hash), id: record.id) == stored {
-            nonceJournal.recordPublishedUnknownLocked(hash: hash, data: stored, record: record, claimID: claimID)
+            nonceJournal.recordPublishedUnknownLocked(hash: hash, data: stored, record: record, claimID: claim.id)
         }
         return .responseReady
     }
@@ -749,8 +749,8 @@ struct LockedRequestStorage: ~Copyable {
     func savePendingSettlement(
         _ settlement: EthereumNonceJournal.Settlement, in profile: inout ExtensionRequestProfile, at index: Int
     ) -> Bool {
-        guard let uptime = try? nonceJournal.currentUptime() else { return false }
-        profile.state.records[index].pendingEthereumSettlement = .init(settlement: settlement, protectedAtUptime: uptime)
+        guard let uptime = try? nonceJournal.currentUptime(),
+              profile.state.records[index].updatePendingSettlement(.init(settlement: settlement, protectedAtUptime: uptime)) else { return false }
         return writeProfile(profile)
     }
 

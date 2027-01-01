@@ -28,6 +28,18 @@ export function fixtureIdentifiers(policy) {
     return names.sort();
 }
 
+export function supplementAppEnumeration(value, platform) {
+    const {enabledTests} = value.values[0];
+    const target = APP_TEST_TARGETS[platform];
+    const captured = new Set(enabledTests.map(({identifier}) => identifier.split("/")[1]));
+    const missing = Object.entries(APP_TEST_CLASS_PLATFORMS)
+        .filter(([suite, platforms]) => platforms.includes(platform) && !captured.has(suite));
+    for (const [suite] of missing) {
+        enabledTests.push({identifier: `${target}/${suite}/testFixture()`});
+    }
+    return missing.length;
+}
+
 export function fixtureEvidence(stage) {
     return {plan: {path: `/fixture/DerivedData/Wallet/Build/Products/${stage.id}.xctestrun`}, identifiers: fixtureIdentifiers(stage.nativeDiscovery)};
 }
