@@ -2,7 +2,7 @@ import AppKit
 import WalletDomain
 import WalletAuthority
 
-final class ImportViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletDialog {
+final class ImportViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletSecretForm {
     @MainActor
     struct Dependencies {
         var validate = WalletImportState.validateInput
@@ -28,20 +28,18 @@ final class ImportViewController: WalletAccessViewController, NativeWalletProtec
     private func validateManagementActions() -> Bool { walletAccess.validateCurrentAccess() && hasCurrentPresentation }
 
     func retire() {
-        retireImport()
-    }
-
-    private func retireImport() {
         guard !isRetired else { return }
         importState.retire()
         Window.clearSecretInput(passwordPrompt?.accessoryView as? NSTextField)
         if let passwordPrompt, NSApp.modalWindow === passwordPrompt.window { NSApp.abortModal() }
         passwordPrompt?.window.orderOut(nil)
         passwordPrompt = nil
-        if isViewLoaded {
-            Window.clearSecretInput(textField)
-            textField.isEnabled = false
-        }
+        if isViewLoaded { clearSecretField() }
+    }
+
+    func clearSecretField() {
+        Window.clearSecretInput(textField)
+        textField.isEnabled = false
     }
 
     isolated deinit {

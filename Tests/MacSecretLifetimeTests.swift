@@ -483,6 +483,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         await fulfillment(of: [returned], timeout: 2)
         await Task.yield()
 
+        XCTAssertTrue(replacement is AccountsListViewController)
         XCTAssertEqual(host.fixture.access.generation, generation)
         XCTAssertTrue(host.controller.textField.stringValue.isEmpty)
         XCTAssertTrue(editor.string.isEmpty)
@@ -490,6 +491,54 @@ final class MacSecretLifetimeTests: XCTestCase {
         host.controller.submit()
         XCTAssertEqual(imports, 0)
         XCTAssertTrue(host.window.contentViewController === replacement)
+    }
+
+    func testWindowClearsTheActiveImportEditorBeforeDetachingContent() throws {
+        for end in [End.removal, .windowClose, .lock] {
+            let host = try ImportHost()
+            defer { host.close() }
+            try assertFieldClearedBeforeRemoval(host.controller.textField, in: host.window) {
+                switch end {
+                case .removal: host.controller.cancel()
+                case .windowClose: host.window.close()
+                case .lock: host.fixture.access.lock(reason: .idle)
+                }
+            }
+            XCTAssertEqual(host.controller.importState.phase, .retired)
+        }
+    }
+
+    func testWindowClearsTheActivePasswordEditorBeforeDetachingContent() throws {
+        let host = try ImportHost()
+        defer { host.close() }
+        let password = PasswordViewController(configuration: .init(mode: .enter), beginAction: { true }) { _ in
+            XCTFail("Replacing the password form must not submit or cancel it")
+        }
+        host.windowController.installContent(password, while: { true })
+        let next = NSViewController()
+        next.view = NSView(frame: password.view.frame)
+        try assertFieldClearedBeforeRemoval(password.passwordTextField, in: host.window) {
+            host.windowController.installContent(next, while: { true })
+        }
+        XCTAssertTrue(host.window.contentViewController === next)
+    }
+
+    private func assertFieldClearedBeforeRemoval(_ field: NSTextField, in window: SecretLifetimeWindow,
+                                                 remove: () -> Void) throws {
+        let current = try XCTUnwrap(window.contentViewController)
+        let editor = try enter("unfinished draft", in: field)
+        var detached = false
+        window.beforeContentReplacement = { _ in
+            guard window.contentViewController === current else { return }
+            detached = true
+            XCTAssertNil(field.currentEditor())
+            XCTAssertTrue(editor.string.isEmpty)
+            XCTAssertTrue(field.stringValue.isEmpty)
+            XCTAssertFalse(field.isEnabled)
+        }
+        defer { window.beforeContentReplacement = nil }
+        remove()
+        XCTAssertTrue(detached)
     }
 
     func testRemovalCloseAndLockRetireAnImportBeforeItsLateSuccess() async throws {
@@ -709,7 +758,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         field.window?.contentView?.layoutSubtreeIfNeeded()
         XCTAssertNotNil(field.window)
         XCTAssertTrue(field.isEnabled)
-        field.selectText(nil)
+        if field.currentEditor() == nil { field.selectText(nil) }
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         field.validateEditing()

@@ -1,7 +1,7 @@
 import AppKit
 import WalletDomain
 
-final class PasswordViewController: NSViewController, NativeWindowContentRetirement, WalletDialog {
+final class PasswordViewController: NSViewController, WalletSecretForm {
     enum Availability {
         case ready, saving, unavailable
     }
@@ -70,10 +70,14 @@ final class PasswordViewController: NSViewController, NativeWindowContentRetirem
     func retire() {
         onAction = nil
         beginAction = nil
-        Window.clearSecretInput(passwordTextField)
-        passwordTextField.isEnabled = false
+        clearSecretField()
         presentation.canSubmit = false
         presentation.canCancel = false
+    }
+
+    func clearSecretField() {
+        Window.clearSecretInput(passwordTextField)
+        passwordTextField.isEnabled = false
     }
 
     private func applyConfiguration() {

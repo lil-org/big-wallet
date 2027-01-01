@@ -25,6 +25,11 @@ protocol WalletDialog: WalletDefaultAction {
     func cancel()
 }
 
+@MainActor
+protocol WalletSecretForm: WalletDialog, NativeWindowContentRetirement {
+    func clearSecretField()
+}
+
 extension WalletDialog {
     func handleEditingCommand(_ selector: Selector, in editor: NSTextView) -> Bool {
         guard !editor.hasMarkedText() else { return false }
@@ -238,8 +243,10 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
     }
 
     private func conceal(_ controller: NSViewController?) {
-        controller?.viewIfLoaded?.isHidden = true
-        controller?.viewIfLoaded?.setAccessibilityHidden(true)
+        guard let view = controller?.viewIfLoaded else { return }
+        (controller as? any WalletSecretForm)?.clearSecretField()
+        view.isHidden = true
+        view.setAccessibilityHidden(true)
     }
 
     private func reject(_ controller: NSViewController) {
