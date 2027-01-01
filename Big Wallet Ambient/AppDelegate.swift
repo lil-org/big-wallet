@@ -19,10 +19,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         WalletApplication.run()
     }
 
-    private let agent = Agent.shared
-    private let walletsManager = ApplicationServices.shared.wallets
+    private let services = ApplicationServices()
+    private lazy var agent = services.makeAgent()
     private let runtimeIdentity = AmbientRuntimeIdentity.current()
-    private let runtimeIdentityDirectoryURL = ApplicationServices.shared.runtimeIdentityDirectoryURL
+    private var runtimeIdentityDirectoryURL: URL? { services.runtimeIdentityDirectoryURL }
 
     private var commandQBlockerMonitor: Any?
     private var startupTask: Task<Void, Never>?
@@ -49,7 +49,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         accessLifecycle = MacWalletAccessLifecycle(
-            access: ApplicationServices.shared.access,
+            access: services.access,
             containingAppURL: DockAppLauncher.enclosingAppURL(forHelperAt: Bundle.main.bundleURL)
         )
         installCommandQBlocker()
@@ -65,11 +65,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             NSApplication.shared.terminate(nil)
             return
         }
-        startupTask = Task { [walletsManager, agent] in
-            await walletsManager.start()
+        startupTask = Task { [services, agent] in
+            await services.wallets.start()
             guard !Task.isCancelled else { return }
             agent.start(openOnLaunch: false, runtimeIdentity: runtimeIdentity)
-            await ApplicationServices.shared.requests.performMaintenance()
+            await services.requests.performMaintenance()
         }
     }
 

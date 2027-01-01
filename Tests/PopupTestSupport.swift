@@ -894,8 +894,8 @@ func makePopupSessionsForTesting(
         invalidateNetworkCache: invalidateNetworkCache, loadNetworkCatalog: loadNetworkCatalog,
         approvalNetworkResolver: approvalNetworkResolver, executionEnvironment: executionEnvironment,
         approvalSubjectTitle: presentation.approvalSubjectTitle,
-        customDefinitionResult: customDefinitionResult, messages: ApplicationServices.shared.messages)
-    return PopupRequestSessions(authority: authority, presentation: presentation, messages: ApplicationServices.shared.messages)
+        customDefinitionResult: customDefinitionResult, messages: RuntimeResources.messages)
+    return PopupRequestSessions(authority: authority, presentation: presentation, messages: RuntimeResources.messages)
 }
 
 @MainActor
@@ -914,8 +914,6 @@ func makePopupNativeFinalizerForTesting(
 
 @MainActor
 func popupPresentationEnvironment(metadata: WalletsMetadataService? = nil) -> PopupApprovalStatePresenter.Environment {
-    let services = ApplicationServices.shared
-    let metadata = metadata ?? services.metadata
-    return PopupPresentation.make(prices: services.prices,
-        accountName: { metadata.getAccountName(walletId: $0, account: $1) })
+    PopupPresentation.make(prices: PriceService(fetchPrices: { nil }),
+        accountName: { metadata?.getAccountName(walletId: $0, account: $1) })
 }

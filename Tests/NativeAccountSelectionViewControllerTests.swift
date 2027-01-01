@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class NativeAccountSelectionViewControllerTests: XCTestCase {
     func testNetworkSheetCanDismissAfterStoreFailureWithoutApplyingASelection() async throws {
-        let replacementNetwork = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 10))
+        let replacementNetwork = try XCTUnwrap(AuthorityTestNetworks.resolver.network(chainId: 10))
         for proposedNetwork in [nil, replacementNetwork] {
             let reader = KeychainCopyMatchingStub()
             reader.attributes = [reader.walletAttributes(id: "network-sheet")]
@@ -76,7 +76,8 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             mode: .switchAccount, review: try nativeReviewForTesting()
         ) { accounts, _ in decisions.append(accounts) }
         let controller = NativeAccountSelectionViewController(accountSelection: session,
-            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
+            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager,
+            names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
         _ = controller.view
         XCTAssertEqual(controller.presentation.secondaryTitle, Strings.cancel)
         let cancel = controller.selectionActions.secondaryAction
@@ -145,6 +146,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let recoveryRow = try XCTUnwrap(controller.tableView(
             controller.tableView, rowViewForRow: 1) as? AccountCellView)
         XCTAssertTrue(recoveryRow.labelView.rootView.isDisabled)
+        XCTAssertEqual(controller.list.status?.message, Strings.failedToLoad)
         XCTAssertFalse(controller.presentation.canSubmit)
         XCTAssertFalse(controller.tableView(controller.tableView, shouldSelectRow: 1))
         controller.submit()
@@ -455,7 +457,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             completion: { _, _ in }
         )
 
-        let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let controller = NativeAccountSelectionViewController(accountSelection: session,
+            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: WalletListServices.testing().wallets,
+            names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
         _ = controller.view
         XCTAssertEqual(controller.presentation.title, Strings.switchAccount)
     }
@@ -465,9 +469,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             coinType: .ethereum,
             selectedAccounts: [],
             initiallyConnectedProviders: [],
-            network: ApplicationServices.shared.networks.network(chainId: 1)
+            network: AuthorityTestNetworks.resolver.network(chainId: 1)
         )
-        let changedNetwork = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 10))
+        let changedNetwork = try XCTUnwrap(AuthorityTestNetworks.resolver.network(chainId: 10))
         var completedNetwork: EthereumNetwork?
         let session = NativeAccountSelectionSession(
             action: action,
@@ -486,7 +490,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let manager = try await accountSelectionWalletsManager()
         let wallet = try XCTUnwrap(manager.wallets.first)
         let ethereum = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
-        let chosen = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 10))
+        let chosen = try XCTUnwrap(AuthorityTestNetworks.resolver.network(chainId: 10))
         for mode in [NativeAccountSelectionMode.selectAccount, .switchAccount] {
             var decisions = [EthereumNetwork?]()
             let session = NativeAccountSelectionSession(
@@ -498,7 +502,8 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
                 decisions.append(network)
             }
             let controller = NativeAccountSelectionViewController(accountSelection: session,
-                access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
+                access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager,
+            names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
             let owner = Window.showNew(closeOthers: false, activates: false)
             let window = try XCTUnwrap(owner.window)
             defer { owner.close() }
@@ -560,7 +565,8 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
                 decisions.append(accounts)
             }
             let controller = NativeAccountSelectionViewController(accountSelection: session,
-                access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager)
+                access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: manager,
+            names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
             let window = accountSelectionWindow(controller: controller)
             defer { window.close() }
             XCTAssertEqual(controller.presentation.primaryTitle, Strings.selectNetwork)
@@ -601,7 +607,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
     }
 
     func testAccountSelectionUsesCompactNetworkButtonWithAccessibleIdentity() async throws {
-        let template = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 58_008))
+        let template = try XCTUnwrap(AuthorityTestNetworks.resolver.network(chainId: 58_008))
         let network = EthereumNetwork(
             chainId: template.chainId,
             name: "\u{202e}Public Goods Network\u{2069}\nSepolia With A Very Long Custom Name",
@@ -625,7 +631,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             review: try nativeReviewForTesting(),
             completion: { _, _ in }
         )
-        let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let controller = NativeAccountSelectionViewController(accountSelection: session,
+            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: WalletListServices.testing().wallets,
+            names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
         _ = controller.view
         controller.view.layoutSubtreeIfNeeded()
 
@@ -643,7 +651,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             coinType: .ethereum,
             selectedAccounts: [],
             initiallyConnectedProviders: [],
-            network: ApplicationServices.shared.networks.network(chainId: 1)
+            network: AuthorityTestNetworks.resolver.network(chainId: 1)
         )
         var completionCount = 0
         let session = NativeAccountSelectionSession(
@@ -652,7 +660,9 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
             review: try nativeReviewForTesting(),
             completion: { _, _ in completionCount += 1 }
         )
-        let controller = NativeAccountSelectionViewController(accountSelection: session, access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let controller = NativeAccountSelectionViewController(accountSelection: session,
+            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), walletsManager: WalletListServices.testing().wallets,
+            names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
         _ = controller.view
 
         controller.cancel()
@@ -746,13 +756,13 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         }
 
         try assertPickerLayout()
-        row.setup(account: account, walletId: wallet.id, isSelected: false, isDisabled: false)
+        row.setup(account: account, name: nil, isSelected: false, isDisabled: false)
         controller.view.layoutSubtreeIfNeeded()
         XCTAssertNil(row.selectionButton)
         XCTAssertEqual(content.frame.midX, row.bounds.midX, accuracy: 1)
-        XCTAssertEqual(content.rootView.title, account.nameOrCroppedAddress(walletId: wallet.id))
+        XCTAssertEqual(content.rootView.title, account.croppedAddress)
 
-        row.setup(account: account, walletId: wallet.id, isSelected: true, isDisabled: false) { _ in }
+        row.setup(account: account, name: nil, isSelected: true, isDisabled: false) { _ in }
         try assertPickerLayout()
     }
 
@@ -890,7 +900,7 @@ final class NativeAccountSelectionViewControllerTests: XCTestCase {
         let wallet = try XCTUnwrap(manager.wallets.first)
         let first = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[0])
         let second = SpecificWalletAccount(walletId: wallet.id, account: wallet.accounts[1])
-        let network = try XCTUnwrap(ApplicationServices.shared.networks.network(chainId: 10))
+        let network = try XCTUnwrap(AuthorityTestNetworks.resolver.network(chainId: 10))
         var decisions = [[SpecificWalletAccount]?]()
         let controller = try accountSelectionController(manager: manager, mode: .selectAccount,
             selectedAccounts: [first], coinType: .ethereum) { accounts, chosen in

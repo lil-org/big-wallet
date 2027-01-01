@@ -41,14 +41,21 @@ final class SecretImportTextView: UITextView {
 
 class ImportViewController: WalletAccessViewController {
     var completion: ((Bool) -> Void)?
-    var validateWalletInput = WalletImportState.validateInput
-    var prepareStore = WalletImportState.prepareStore
-    var importWallet = WalletImportState.importWallet
+    private let store: any WalletImportStore
+
+    init(access: NativeWalletAccess, store: any WalletImportStore) {
+        self.store = store
+        super.init(access: access)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     var makePasswordPrompt: @MainActor () -> LocalAuthentication.AlertRequest = { .init() }
 
     private var layoutTask: Task<Void, Never>?
     private var passwordPrompt: LocalAuthentication.AlertRequest?
     private(set) lazy var importState = WalletImportState(
+        store: store,
         readInput: { [weak self] in self?.textView.text },
         validateAccess: { [weak self] in self?.validateCurrentAccess() == true },
         requireAccess: { [weak self] in
@@ -166,7 +173,7 @@ class ImportViewController: WalletAccessViewController {
     }
 
     private func attemptImportWithCurrentInput() {
-        importState.submit(prepareStore: prepareStore, importWallet: importWallet, requestPassword: requestPassword)
+        importState.submit(requestPassword: requestPassword)
     }
 
     private func requestPassword(_ reply: @escaping WalletImportState.PasswordReply) {
@@ -231,7 +238,7 @@ class ImportViewController: WalletAccessViewController {
     }
 
     private func validateInput(proceedIfValid: Bool) {
-        importState.validate(using: validateWalletInput) { [weak self] in
+        importState.validate { [weak self] in
             if proceedIfValid { self?.attemptImportWithCurrentInput() }
         }
     }

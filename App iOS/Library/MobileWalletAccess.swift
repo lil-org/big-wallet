@@ -26,8 +26,6 @@ final class MobileWalletSceneTracker {
 
 @MainActor
 final class MobileWalletSceneRegistry: NSObject {
-    static let shared = MobileWalletSceneRegistry(access: ApplicationServices.shared.access)
-
     @MainActor
     private final class Entry {
         weak var window: UIWindow?
@@ -254,14 +252,10 @@ final class MobileWalletRootViewController: UIViewController, WalletAccessObserv
     init(
         access: WalletAccessController,
         keyboardNotifications: NotificationCenter = .default,
-        registerWindow: @escaping (UIWindow) -> Void = { MobileWalletSceneRegistry.shared.register($0) },
-        makeAccounts: @escaping (WalletAccessController) -> UIViewController = { access in
-            AccountsListViewController(access: NativeWalletAccess(access)).inNavigationController
-        },
-        makeAuthentication: @escaping (WalletAccessController) -> UIViewController = { access in
-            let password = PasswordViewController()
-            password.access = access
-            return password.inNavigationController
+        registerWindow: @escaping (UIWindow) -> Void,
+        makeAccounts: @escaping (WalletAccessController) -> UIViewController,
+        makeAuthentication: @escaping (WalletAccessController) -> UIViewController = {
+            PasswordViewController(access: $0).inNavigationController
         }
     ) {
         self.access = access

@@ -18,10 +18,9 @@ final class PasswordStorageTests: XCTestCase {
         let fixture = PasswordKeychainFixture()
         fixture.readStatus = errSecInteractionNotAllowed
         var events = [StartupCredentialCoordinator.Event]()
-        var dependencies = StartupCredentialCoordinator.Dependencies()
-        dependencies.credentials = WalletCredentials(keychain: fixture.keychain, messages: .testingEnglish, authorityID: UUID())
-        dependencies.canCreatePassword = true
-        dependencies.attemptBiometrics = { _, _ in nil }
+        let dependencies = StartupCredentialCoordinator.Dependencies(
+            credentials: WalletCredentials(keychain: fixture.keychain, messages: .testingEnglish, authorityID: UUID()),
+            canCreatePassword: true, attemptBiometrics: { _, _ in nil })
         let flow = StartupCredentialCoordinator(dependencies: dependencies) { events.append($0) }
         defer { flow.cancel() }
         flow.requestAccess()
@@ -59,9 +58,9 @@ final class PasswordStorageTests: XCTestCase {
         fixture.passwordData = Data("x".utf8)
         fixture.readStatus = errSecInteractionNotAllowed
         var events = [StartupCredentialCoordinator.Event]()
-        var dependencies = StartupCredentialCoordinator.Dependencies()
-        dependencies.credentials = WalletCredentials(keychain: fixture.keychain, messages: .testingEnglish, authorityID: UUID())
-        dependencies.attemptBiometrics = { _, _ in nil }
+        let dependencies = StartupCredentialCoordinator.Dependencies(
+            credentials: WalletCredentials(keychain: fixture.keychain, messages: .testingEnglish, authorityID: UUID()),
+            attemptBiometrics: { _, _ in nil })
         let flow = StartupCredentialCoordinator(dependencies: dependencies) { events.append($0) }
         defer { flow.cancel() }
         flow.requestAccess()
@@ -82,10 +81,9 @@ final class PasswordStorageTests: XCTestCase {
     func testMacWelcomeReportsUnavailableStorageAndRetiresItsCallbacks() throws {
         let fixture = PasswordKeychainFixture()
         var events = [StartupCredentialCoordinator.Event]()
-        var dependencies = StartupCredentialCoordinator.Dependencies()
-        dependencies.credentials = WalletCredentials(keychain: fixture.keychain, messages: .testingEnglish, authorityID: UUID())
-        dependencies.canCreatePassword = true
-        dependencies.attemptBiometrics = { _, _ in nil }
+        let dependencies = StartupCredentialCoordinator.Dependencies(
+            credentials: WalletCredentials(keychain: fixture.keychain, messages: .testingEnglish, authorityID: UUID()),
+            canCreatePassword: true, attemptBiometrics: { _, _ in nil })
         let flow = StartupCredentialCoordinator(dependencies: dependencies) { events.append($0) }
         defer { flow.cancel() }
         flow.requestAccess()
@@ -107,9 +105,7 @@ final class PasswordStorageTests: XCTestCase {
     func testUIKitMatchedPasswordConfirmationClearsDraftsBeforeQueuedSave() {
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let controller = PasswordViewController()
-        controller.credentials = fixture.credentials
-        controller.access = fixture.access
+        let controller = PasswordViewController(access: fixture.access)
         controller.passwordToRepeat = "draft-password"
         controller.loadViewIfNeeded()
         controller.passwordTextField.text = "draft-password"
@@ -129,9 +125,7 @@ final class PasswordStorageTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let first = PasswordViewController()
-        first.credentials = fixture.credentials
-        first.access = fixture.access
+        let first = PasswordViewController(access: fixture.access)
         let navigation = UINavigationController(rootViewController: first)
         window.rootViewController = navigation
         window.makeKeyAndVisible()
@@ -146,9 +140,7 @@ final class PasswordStorageTests: XCTestCase {
             first.parent === navigation && first.viewIfLoaded?.window === window &&
                 navigation.visibleViewController === first && navigation.transitionCoordinator == nil
         }
-        let repeated = PasswordViewController()
-        repeated.credentials = fixture.credentials
-        repeated.access = fixture.access
+        let repeated = PasswordViewController(access: fixture.access)
         repeated.passwordToRepeat = "draft-password"
         navigation.pushViewController(repeated, animated: false)
         repeated.loadViewIfNeeded()
@@ -176,9 +168,7 @@ final class PasswordStorageTests: XCTestCase {
 
     func testUIKitTransientPasswordDisappearancePreservesTheEditableForm() {
         let fixture = WalletAccessTestFixture()
-        let controller = PasswordViewController()
-        controller.credentials = fixture.credentials
-        controller.access = fixture.access
+        let controller = PasswordViewController(access: fixture.access)
         controller.loadViewIfNeeded()
         controller.passwordTextField.text = "password"
 
@@ -297,8 +287,7 @@ final class PasswordStorageTests: XCTestCase {
     func testUIKitPasswordReadFailureClearsDraftAndRecoversThroughRetry() {
         let fixture = PasswordKeychainFixture()
         fixture.readStatus = errSecInteractionNotAllowed
-        let controller = PasswordViewController()
-        controller.credentials = fixture.credentials
+        let controller = PasswordViewController(access: WalletAccessController(credentials: fixture.credentials))
         controller.passwordToRepeat = "draft"
         controller.loadViewIfNeeded()
         XCTAssertTrue(controller.presentation.isUnavailable)
@@ -315,17 +304,15 @@ final class PasswordStorageTests: XCTestCase {
 
     func testUIKitStaleRepeatLoadDoesNotMutateNavigationUntilVisible() async {
         let fixture = PasswordKeychainFixture()
-        let first = PasswordViewController()
-        first.credentials = fixture.credentials
+        let first = PasswordViewController(access: WalletAccessController(credentials: fixture.credentials))
         let navigation = UINavigationController(rootViewController: first)
         first.loadViewIfNeeded()
-        let repeated = PasswordViewController()
-        repeated.credentials = fixture.credentials
+        let repeated = PasswordViewController(access: first.access)
         repeated.passwordToRepeat = "draft"
         fixture.passwordData = Data("other-session".utf8)
         navigation.setViewControllers([first, repeated], animated: false)
         repeated.loadViewIfNeeded()
-        NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+        NotificationCenter.default.post(name: .walletsChanged, object: nil)
         XCTAssertEqual(navigation.viewControllers.count, 2)
         XCTAssertNil(repeated.passwordToRepeat)
         XCTAssertEqual(fixture.addCount, 0)
@@ -339,8 +326,7 @@ final class PasswordStorageTests: XCTestCase {
 
     func testUIKitStaleRepeatSubmissionDropsDraftWithoutCreatingPassword() {
         let fixture = PasswordKeychainFixture()
-        let repeated = PasswordViewController()
-        repeated.credentials = fixture.credentials
+        let repeated = PasswordViewController(access: WalletAccessController(credentials: fixture.credentials))
         repeated.passwordToRepeat = "draft"
         repeated.loadViewIfNeeded()
         repeated.passwordTextField.text = "draft"

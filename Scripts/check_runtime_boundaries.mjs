@@ -9,7 +9,8 @@ import {configurationNames, filesInPhase, productType, readProject} from "./xcod
 const applicationRoots = ["App iOS", "App macOS", "App visionOS", "Big Wallet Ambient", "Safari Shared", "Safari macOS", "Safari iOS", "Safari visionOS", "Shared"];
 const applicationOnlySources = new Set([
     "Shared/Services/ApplicationServices.swift", "Shared/Services/SafariVMApplicationServices.swift",
-    "Shared/Wallets/AccountNames.swift", "Shared/Ethereum/Networks.swift", "Shared/Services/ReviewRequester.swift",
+    "Shared/Wallets/AccountNames.swift", "Shared/Wallets/WalletBackupRequest.swift", "Shared/Wallets/WalletListModel.swift", "Shared/Wallets/WalletListEdits.swift",
+    "Shared/Ethereum/Networks.swift", "Shared/Services/ReviewRequester.swift",
 ]);
 export const vmFixtureSources = new Set([
     "Shared/Services/SafariVMFixtures.swift", "Shared/Services/SafariVMApplicationServices.swift",

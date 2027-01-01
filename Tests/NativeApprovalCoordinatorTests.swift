@@ -33,7 +33,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                 XCTAssertTrue(attempt.complete(session))
                 if locked { access.lock(reason: .idle) }
                 var authenticationAttempts = 0
-                let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+                let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                     credentials: credentials,
                     attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil }, access: access
                 ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
@@ -82,7 +82,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         var rejections = 0
         fixture.store.unownedRejectHandler = { _ in rejections += 1; return .persisted }
         fixture.store.rejectHandler = { _, _, _ in rejections += 1; return .persisted }
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: credentials,
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil }, access: access
         ), makeApprovalCoordinator: { handle, _ in
@@ -149,7 +149,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let session = try XCTUnwrap(credentials.accessSession(authorization: grant))
         XCTAssertTrue(attempt.complete(session))
         var authenticationAttempts = 0
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: credentials,
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil }, access: access
         ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
@@ -181,7 +181,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let fixture = try makeFixture()
         let credentials = authenticationCredentials()
         let access = WalletAccessController(credentials: credentials)
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: credentials, attemptBiometrics: { _, _ in nil }, access: access
         ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
         let windowSnapshot = TestWindowSnapshot()
@@ -255,7 +255,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             }
             var authenticationAttempts = 0
             var creations = 0
-            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: accessFixture.credentials,
                 attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil },
                 access: accessFixture.access
@@ -313,7 +313,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let fixture = WalletAccessTestFixture()
         try fixture.unlock()
         var authenticationAttempts = 0
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: fixture.credentials,
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil },
             access: fixture.access
@@ -357,7 +357,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         try access.unlock()
         let first = try makeFixture()
         let second = try makeFixture(key: approvalKey(id: 101))
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: access.credentials,
             attemptBiometrics: { _, challenge in .granted(NativeApprovalTestAuthorization.grant(challenge)) },
             access: access.access
@@ -422,7 +422,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         try fixture.unlock()
         fixture.access.lock(reason: .idle)
         var authenticationAttempts = 0
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: fixture.credentials,
             attemptBiometrics: { _, _ in authenticationAttempts += 1; return nil },
             access: fixture.access
@@ -844,7 +844,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertTrue(inbox.register(fixture.coordinator))
         let credentials = authenticationCredentials()
         let access = WalletAccessController(credentials: credentials)
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(
             credentials: credentials, attemptBiometrics: { _, _ in XCTFail("Expired request authenticated"); return nil },
             access: access
         ))
@@ -916,7 +916,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             let second = try startupApproval(id: 101, expiry: expiry)
             let credentials = authenticationCredentials()
             let access = WalletAccessController(credentials: credentials)
-            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: credentials, attemptBiometrics: { _, _ in nil }, access: access
             ), makeApprovalCoordinator: { handle, _ in
                 handle == first.key.handle ? first.coordinator : second.coordinator
@@ -997,7 +997,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             let cancelled = expiration == .timerFirst ? expectation(description: "Authentication cancelled") : nil
             let reads = LockedTestValue(0)
             let expiresDuringRead = expiration == .finalRead
-            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: credentials, attemptBiometrics: { _, challenge in
                     let grant = challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: {
                         if reads.increment() == 3, expiresDuringRead { clock.advanceUptime(by: 300_000_000_000) }
@@ -1065,7 +1065,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             })))
             let session = try XCTUnwrap(credentials.accessSession(authorization: grant))
             XCTAssertTrue(access.beginAuthentication(onCancelled: { _ in }).complete(session))
-            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: credentials, attemptBiometrics: { _, _ in XCTFail("Access is already unlocked"); return nil },
                 access: access
             ), makeApprovalCoordinator: { _, _ in fixture.coordinator })
@@ -1144,7 +1144,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let fixture = try makeFixture()
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
@@ -1162,7 +1162,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         XCTAssertNil(approval.windowController)
 
         var authenticationAttempts = 0
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(
             credentials: authenticationCredentials(),
             attemptBiometrics: { _, challenge in
                 authenticationAttempts += 1
@@ -1286,7 +1286,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             return .persisted
         }
         var dockLaunches = 0
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(
             credentials: authenticationCredentials(password: nil), canCreatePassword: false,
             attemptBiometrics: { _, _ in XCTFail("A missing credential must not authenticate"); return nil },
             openDock: {
@@ -1340,7 +1340,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let other = try makeFixture(key: approvalKey(id: 101))
         start(other)
         await waitForState(other.coordinator, .awaitingAuthentication)
-        let otherApproval = Agent.ActiveApproval(coordinator: other.coordinator, access: access)
+        let otherApproval = Agent.ActiveApproval(coordinator: other.coordinator, access: access, services: .testing())
         let otherWindow = TrackingWindow(contentRect: NSRect(x: -9_700, y: -10_000, width: 320, height: 320),
                                          styleMask: [.titled], backing: .buffered, defer: false)
         otherWindow.contentViewController = NSViewController()
@@ -1519,7 +1519,9 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
 
     func testWalletImportPreservesMainLayout() async throws {
         let windowController = Window.makeController()
-        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()), store: WalletImportFixture()) {
+            AccountsListViewController(access: $0, services: .testing())
+        }
         windowController.contentViewController = controller
         windowController.showWindow(nil)
         defer { windowController.close() }
@@ -1587,7 +1589,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
             account: account,
             walletId: "appearance-test",
             review: try nativeReviewForTesting(),
-            access: NativeWalletAccess(try unlockedWalletAccessForTesting()),
+            access: NativeWalletAccess(try unlockedWalletAccessForTesting()), names: .unnamed,
             completion: { _, _ in XCTFail("Appearance does not approve a request") }
         )
         windowController.contentViewController = controller
@@ -1727,7 +1729,7 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         var rejections = 0
         let controller = ApproveViewController(subject: .approveTransaction, meta: "Cluster review",
             account: account, walletId: "cluster", solanaClusterOptions: .init(suggestedCluster: .devnet, availableClusters: [.devnet, .testnet]),
-            review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting())) { _, decision in
+            review: review, access: NativeWalletAccess(try unlockedWalletAccessForTesting()), names: .unnamed) { _, decision in
                 switch decision {
                 case .approved(let cluster): selections.append(cluster)
                 case .rejected: rejections += 1
@@ -2043,11 +2045,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let fixture = try makeFixture()
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
         fixture.coordinator.onEvent = { [weak agent, weak coordinator = fixture.coordinator] event in
             if case .presentationChanged = event, let coordinator {
                 agent?.renderCurrentPresentation(for: coordinator.handle, coordinator: coordinator)
@@ -2123,11 +2125,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         }
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
         fixture.coordinator.onEvent = { [weak agent, weak coordinator = fixture.coordinator] event in
             if case .presentationChanged = event, let coordinator {
                 agent?.renderCurrentPresentation(for: coordinator.handle, coordinator: coordinator)
@@ -2197,11 +2199,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         }
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
         fixture.coordinator.onEvent = { [weak agent, weak coordinator = fixture.coordinator] event in
             if case .presentationChanged = event, let coordinator {
                 agent?.renderCurrentPresentation(for: coordinator.handle, coordinator: coordinator)
@@ -2314,11 +2316,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         let fixture = try makeFixture()
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
         let window = TrackingWindow(
             contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 320),
             styleMask: [.titled, .closable], backing: .buffered, defer: false
@@ -2454,11 +2456,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         defer { waits.resumeAll() }
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
         let window = TrackingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
             styleMask: [.titled, .closable], backing: .buffered, defer: false
@@ -2504,11 +2506,11 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
         })
         start(fixture)
         await waitForState(fixture.coordinator, .awaitingAuthentication)
-        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting())
+        let approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: try unlockedWalletAccessForTesting(), services: .testing())
         var inbox = ApprovalInbox<Agent.ActiveApproval>()
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: .init(access: approval.walletAccess.controller))
         let window = TrackingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
             styleMask: [.titled, .closable], backing: .buffered, defer: false
@@ -2608,15 +2610,13 @@ final class NativeApprovalCoordinatorTests: XCTestCase {
                               inbox initialInbox: ApprovalInbox<Agent.ActiveApproval> = .init()) throws -> (Agent, Agent.ActiveApproval, TrackingWindow) {
         let access = try access ?? unlockedWalletAccessForTesting()
         let approval: Agent.ActiveApproval
-        if let authenticate { approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: access, authenticate: authenticate) }
-        else { approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: access) }
+        if let authenticate { approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: access, services: .testing(), authenticate: authenticate) }
+        else { approval = Agent.ActiveApproval(coordinator: fixture.coordinator, access: access, services: .testing()) }
         var inbox = initialInbox
         XCTAssertTrue(inbox.register(fixture.coordinator))
         XCTAssertTrue(inbox.activate(approval, for: fixture.key))
-        var dependencies = StartupCredentialCoordinator.Dependencies()
-        dependencies.access = access
-        if let credentials { dependencies.credentials = credentials }
-        let agent = Agent(approvalInbox: inbox, credentialDependencies: dependencies)
+        let dependencies = StartupCredentialCoordinator.Dependencies(credentials: credentials ?? access.credentials, access: access)
+        let agent = Agent.testing(approvalInbox: inbox, credentialDependencies: dependencies)
         let window = TrackingWindow(
             contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 320),
             styleMask: [.titled, .closable], backing: .buffered, defer: false

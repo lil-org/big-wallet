@@ -149,11 +149,10 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         defer { window.close() }
         window.bindAccess(nil, unlock: {})
         let fixture = AuthenticationKeychainFixture(password: "password")
-        var dependencies = dependencies(fixture)
-        dependencies.attemptBiometrics = { _, _ in
+        let dependencies = WindowAuthenticationSession.Dependencies(credentials: fixture.credentials, attemptBiometrics: { _, _ in
             XCTFail("Unbound windows cannot request authentication")
             return .failed
-        }
+        })
         let challenge = fixture.credentials.makeWalletAccessChallenge()
 
         let result = await window.authenticate(reason: .showPrivateKey, challenge: challenge, dependencies: dependencies)
@@ -179,7 +178,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
             controller.bindAccess(fixture.access, unlock: {})
             let review = try nativeReviewForTesting()
             let content = ApproveViewController(subject: .signMessage, meta: "Cascade fixture",
-                account: account, walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), completion: { _, _ in })
+                account: account, walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), names: .unnamed, completion: { _, _ in })
             controller.installProtectedContent(content, access: content.walletAccess)
             XCTAssertTrue(controller.contentViewController === content)
             XCTAssertFalse(controller.window?.isVisible == true)
@@ -261,8 +260,8 @@ final class WindowAuthenticationSessionTests: XCTestCase {
     func testManagementScrollerRetainsItsOriginatingAccessGeneration() async throws {
         let fixture = WalletAccessTestFixture()
         let session = try fixture.unlock()
-        let controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
-        controller.walletsManager = try await accountSelectionWalletsManager()
+        let controller = AccountsListViewController(access: NativeWalletAccess(fixture.access),
+                                                    services: .testing(wallets: try await accountSelectionWalletsManager()))
         let window = try makeWindow()
         window.bindAccess(fixture.access, unlock: {})
         window.installProtectedContent(controller, access: controller.walletAccess)
@@ -284,8 +283,11 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let accountsView = AccountListPresentation()
         XCTAssertTrue(accountsView.tableView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
         let fixture = WalletAccessTestFixture()
+        let services = WalletListServices.testing()
         let editor = EditAccountsViewController(wallet: WalletSnapshot(id: "test", isMnemonic: true, accounts: []),
-                                                walletsManager: ApplicationServices.shared.wallets, access: NativeWalletAccess(fixture.access))
+                                                services: services, access: NativeWalletAccess(fixture.access)) {
+            AccountsListViewController(access: $0, services: services)
+        }
         _ = editor.view
         XCTAssertTrue(editor.tableView.enclosingScrollView?.verticalScroller is WalletActivityScroller)
         let manager = try await accountSelectionWalletsManager()
@@ -294,15 +296,16 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let review = try nativeReviewForTesting()
         review.invalidate()
         let message = ApproveViewController(subject: .signMessage, meta: "fixture", account: account,
-            walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), completion: { _, _ in })
+            walletId: wallet.id, review: review, access: NativeWalletAccess(fixture.access), names: .unnamed, completion: { _, _ in })
         _ = message.view
         XCTAssertTrue(message.presentation.text.enclosingScrollView?.verticalScroller is WalletActivityScroller)
         let action = SendTransactionAction(
             transaction: TransactionDraft(from: account.address, to: account.address, value: "0x0", data: "0x"),
-            resolvedNetwork: try XCTUnwrap(ApplicationServices.shared.networks.resolve(chainId: 1).resolvedNetwork),
+            resolvedNetwork: try XCTUnwrap(AuthorityTestNetworks.resolver.resolve(chainId: 1).resolvedNetwork),
             walletId: wallet.id, account: account)
         let transaction = ApproveTransactionViewController(action: action, review: review,
-            access: NativeWalletAccess(fixture.access), completion: { _ in })
+            access: NativeWalletAccess(fixture.access), names: .unnamed, services: .testing(),
+            authenticate: { _, _, _ in .failed }, completion: { _ in })
         _ = transaction.view
         XCTAssertTrue(transaction.presentation.text.enclosingScrollView?.verticalScroller is WalletActivityScroller)
     }
@@ -520,7 +523,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
             return true
         }
 
-        _ = controller.perform(NSSelectorFromString("walletsChanged"))
+        NotificationCenter.default.post(name: .walletsChanged, object: nil)
 
         XCTAssertEqual(probes, 1)
         XCTAssertFalse(fixture.access.isLocked)
@@ -541,8 +544,11 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), authorityID: fixture.authorityID)
         await assertWalletReload(manager)
         try fixture.unlock()
-        let controller = EditAccountsViewController(wallet: try XCTUnwrap(manager.wallets.first), walletsManager: manager,
-                                                    access: NativeWalletAccess(fixture.access))
+        let services = WalletListServices.testing(wallets: manager)
+        let controller = EditAccountsViewController(wallet: try XCTUnwrap(manager.wallets.first), services: services,
+                                                    access: NativeWalletAccess(fixture.access)) {
+            AccountsListViewController(access: $0, services: services)
+        }
         let window = try makeWindow()
         window.bindAccess(fixture.access, unlock: {})
         window.contentViewController = controller
@@ -1037,14 +1043,35 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         await assertResult(authentication, equals: false)
     }
 
+    func testWindowAuthenticatesWithTheBoundAccessCredentialsByDefault() async throws {
+        var attempts = 0
+        let fixture = WalletAccessTestFixture(authentication: .init(canUseBiometrics: { true }, attemptBiometrics: { _ in
+            attempts += 1
+            return .succeeded
+        }))
+        try fixture.unlock()
+        let controller = try makeWindow()
+        defer { controller.close() }
+        controller.bindAccess(fixture.access, unlock: {})
+        let challenge = fixture.credentials.makeWalletAccessChallenge()
+        let result = await controller.authenticate(reason: .removeWallet, challenge: challenge)
+        let grant = try XCTUnwrap(result.grant)
+        defer { grant.invalidate() }
+        let session = try XCTUnwrap(fixture.credentials.accessSession(authorization: grant))
+        defer { session.invalidate() }
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(fixture.credentials.validateAccess(session))
+        XCTAssertNil(controller.window?.attachedSheet)
+    }
+
     func testActionBiometricsNeverFallBackAfterFailedAvailableAttempt() async throws {
         let fixture = AuthenticationKeychainFixture(password: "password")
         for outcome in [WalletAuthenticationOutcome.cancelled, .failed, .interactionUnavailable, .succeeded] {
             let controller = try makeWindow()
             defer { controller.close() }
             let original = controller.contentViewController
-            var dependencies = dependencies(fixture)
-            dependencies.attemptBiometrics = { _, challenge in fixture.authentication(outcome, challenge: challenge) }
+            let dependencies = WindowAuthenticationSession.Dependencies(credentials: fixture.credentials,
+                attemptBiometrics: { _, challenge in fixture.authentication(outcome, challenge: challenge) })
             let result = await controller.authenticate(reason: .removeWallet, challenge: dependencies.credentials.makeWalletAccessChallenge(), dependencies: dependencies)
             switch (outcome, result) {
             case (.cancelled, .cancelled), (.failed, .failed), (.interactionUnavailable, .interactionUnavailable): break
@@ -1062,8 +1089,8 @@ final class WindowAuthenticationSessionTests: XCTestCase {
         let review = try nativeReviewForTesting()
         review.invalidate()
         var calls = 0
-        var dependencies = WindowAuthenticationSession.Dependencies()
-        dependencies.attemptBiometrics = { _, _ in calls += 1; return .failed }
+        let dependencies = WindowAuthenticationSession.Dependencies(credentials: WalletAccessTestFixture().credentials,
+            attemptBiometrics: { _, _ in calls += 1; return .failed })
         let absent = await Window.authenticate(in: nil, reason: .removeWallet, challenge: dependencies.credentials.makeWalletAccessChallenge()).grant
         let closed = await controller.authenticate(reason: .removeWallet, challenge: dependencies.credentials.makeWalletAccessChallenge(), dependencies: dependencies).grant
         let other = try makeWindow()
@@ -1168,10 +1195,7 @@ final class WindowAuthenticationSessionTests: XCTestCase {
     }
 
     private func dependencies(_ fixture: AuthenticationKeychainFixture) -> WindowAuthenticationSession.Dependencies {
-        var dependencies = WindowAuthenticationSession.Dependencies()
-        dependencies.credentials = fixture.credentials
-        dependencies.attemptBiometrics = { _, _ in nil }
-        return dependencies
+        WindowAuthenticationSession.Dependencies(credentials: fixture.credentials, attemptBiometrics: { _, _ in nil })
     }
 
     private func begin(_ controller: WalletWindowController, fixture: AuthenticationKeychainFixture, review: NativeApprovalReview? = nil) -> Task<WalletAuthenticationGrant?, Never> {

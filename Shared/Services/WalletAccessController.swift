@@ -228,7 +228,7 @@ final class WalletAccessController {
     private(set) var lockReason: LockReason?
     var isProtectedDataAvailable: @MainActor () -> Bool = { true }
 
-    private let credentials: WalletCredentials
+    let credentials: WalletCredentials
     private let expirationScheduler: any WalletAccessExpirationScheduling
     private let activityClock: @MainActor () -> ContinuousClock.Instant
     private var observers = [ObjectIdentifier: Observer]()

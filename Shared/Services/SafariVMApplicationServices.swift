@@ -115,10 +115,9 @@ struct SafariVMApplicationServices {
 
 @MainActor
 final class SafariVMMutations {
-    static let shared = SafariVMMutations()
     private var isProcessing = false
 
-    func processPending() async {
+    func processPending(using services: ApplicationServices) async {
         await SafariVMLockProbe.shared.contendIfRequested()
         guard !isProcessing else { return }
         isProcessing = true
@@ -128,7 +127,7 @@ final class SafariVMMutations {
             guard let mutation = try fixtures.claimMutation() else { return }
             let context = SafariVMFixtures.Operation(requestID: nil, scenarioID: mutation.scenario.id, iteration: mutation.scenario.iteration)
             let result: Result<[String: String], any Error> = await SafariVMFixtures.$operation.withValue(context) {
-                do { return .success(try await perform(mutation, fixtures: fixtures)) }
+                do { return .success(try await perform(mutation, fixtures: fixtures, services: services)) }
                 catch { return .failure(error) }
             }
             fixtures.completeMutation(mutation, result: result)
@@ -137,14 +136,15 @@ final class SafariVMMutations {
         }
     }
 
-    private func perform(_ mutation: SafariVMFixtures.Mutation, fixtures: SafariVMFixtures) async throws -> [String: String] {
-        let wallets = ApplicationServices.shared.wallets
+    private func perform(_ mutation: SafariVMFixtures.Mutation, fixtures: SafariVMFixtures,
+                         services: ApplicationServices) async throws -> [String: String] {
+        let wallets = services.wallets
         guard await wallets.start() else { throw SafariVMFixtures.Failure.unavailable }
         switch mutation.operation {
         case .removeEthereumAccount:
             guard let wallet = wallets.wallets.first(where: { $0.id == "fixture-ethereum" }),
                   wallet.accounts.count == 1, wallet.accounts[0].coin == .ethereum else { throw SafariVMFixtures.Failure.invalidFixture }
-            let credentials = ApplicationServices.shared.credentials
+            let credentials = services.credentials
             let challenge = credentials.makeWalletAccessChallenge()
             guard let grant = try credentials.verify(password: "approval-fixture-password", challenge: challenge),
                   let access = credentials.accessSession(authorization: grant) else { throw SafariVMFixtures.Failure.unavailable }
@@ -154,7 +154,7 @@ final class SafariVMMutations {
             try await SafariVMApplicationServices.restoreWallet(wallets: wallets, fixtures: fixtures)
         case .replaceVaultGeneration:
 #if os(iOS)
-            let generations = try await SafariVMApplicationServices.replaceVaultGeneration(services: ApplicationServices.shared, fixtures: fixtures)
+            let generations = try await SafariVMApplicationServices.replaceVaultGeneration(services: services, fixtures: fixtures)
             return ["previousGeneration": generations.previous, "generation": generations.current]
 #else
             throw SafariVMFixtures.Failure.invalidFixture
@@ -163,10 +163,10 @@ final class SafariVMMutations {
             guard let chainID = mutation.chainId, let rawURL = mutation.rpcURL else { throw SafariVMFixtures.Failure.invalidFixture }
             let rpcURL = try fixtures.validateMutationRPCURL(rawURL)
             try SafariVMApplicationServices.replaceCustomNetwork(chainID: chainID, rpcURL: rpcURL,
-                services: ApplicationServices.shared, fixtures: fixtures)
+                services: services, fixtures: fixtures)
         }
 #if os(iOS)
-        await ApplicationServices.shared.waitForVaultReconciliation()
+        await services.waitForVaultReconciliation()
 #endif
         return [:]
     }

@@ -20,12 +20,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             window.makeKeyAndVisible()
             return
         }
-        let access = ApplicationServices.shared.access
-        let registry = MobileWalletSceneRegistry.shared
+        let services = AppDelegate.services
         let window = UIWindow(windowScene: windowScene)
         self.window = window
-        window.rootViewController = MobileWalletRootViewController(access: access)
-        registry.register(window)
+        window.rootViewController = services.makeWalletRoot()
+        services.sceneRegistry.register(window)
         window.makeKeyAndVisible()
         
         if let shortcutItem = connectionOptions.shortcutItem, shortcutItem.type == feedbackShortcutItemType {
@@ -40,14 +39,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillEnterForeground(_ scene: UIScene) {
         guard !isXCTestHostedLaunch else { return }
         foregroundTask?.cancel()
-        foregroundTask = Task {
-            await ApplicationServices.shared.wallets.reloadForForeground()
+        foregroundTask = Task { [services = AppDelegate.services] in
+            await services.wallets.reloadForForeground()
             guard !Task.isCancelled else { return }
 #if BW_SAFARI_VM_TESTING
-            await ApplicationServices.shared.waitForVaultReconciliation()
-            await SafariVMMutations.shared.processPending()
+            await services.waitForVaultReconciliation()
+            await services.processPendingMutations()
 #endif
-            await ApplicationServices.shared.requests.performMaintenance()
+            await services.requests.performMaintenance()
         }
     }
     

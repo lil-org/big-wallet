@@ -134,102 +134,24 @@ public final class WalletsManager: NSObject {
     public var wallets: [WalletSnapshot] { published.store?.wallets ?? [] }
     public var loadState: LoadState { published.load.state }
     public var hasLoadedSnapshot: Bool { published.store != nil }
-    public var isStoreReady: Bool { walletPresentation.isStoreReady }
-    public var offersWalletRecovery: Bool { walletPresentation.offersRecovery }
-    public var walletsForDisplay: [WalletSnapshot] { walletPresentation.wallets }
-    public var canExportWallets: Bool { walletPresentation.isAvailable }
-
-    private func verification(of wallet: WalletSnapshot) -> WalletSnapshotValidation.Verification? {
-#if os(iOS) || os(visionOS)
-        let current = validity.snapshot
-        guard let check = current.checks[wallet.id], check.wallet.matchesDisplayedWallet(wallet) else { return nil }
-        if case .loaded(.corrupt) = current.status,
-           !current.recoveryWallets.contains(where: { $0.wallet.id == wallet.id && $0.sourceDigest == check.sourceDigest }) {
-            return nil
-        }
-        return check.result
-#else
-        .verified
-#endif
+    public var listSnapshot: WalletListSnapshot {
+        WalletListSnapshot(loadState: loadState, published: published.store, current: validity.snapshot)
     }
 
-    public func isWalletUnreadable(_ wallet: WalletSnapshot) -> Bool {
-        switch verification(of: wallet) {
-        case .unreadable, .ownershipMismatch: true
-        default: false
-        }
-    }
-
-    public func needsWalletCheck(_ wallet: WalletSnapshot) -> Bool {
-        !wallet.accounts.isEmpty && verification(of: wallet) == nil
-    }
-
-    public func exceedsAutomaticVerificationLimit(_ wallet: WalletSnapshot) -> Bool {
-        verification(of: wallet) == .overBudget
-    }
-
-    public func canEdit(_ wallet: WalletSnapshot) -> Bool {
-        let presentation = walletPresentation
-        return presentation.isStoreReady && wallet.encryptedMaterialDigest != nil &&
-            presentation.wallets.contains { $0.hasSameAccountSource(as: wallet) && $0.accounts == wallet.accounts } &&
-            (wallet.accounts.isEmpty || verification(of: wallet) == .verified)
-    }
-
+    public var isStoreReady: Bool { loadState == .ready && validity.snapshot.isValid }
+    public var offersWalletRecovery: Bool { listSnapshot.offersRecovery }
+    public var walletsForDisplay: [WalletSnapshot] { listSnapshot.wallets }
+    public var canExportWallets: Bool { listSnapshot.isAvailable }
+    public func isWalletUnreadable(_ wallet: WalletSnapshot) -> Bool { listSnapshot.isWalletUnreadable(wallet) }
+    public func needsWalletCheck(_ wallet: WalletSnapshot) -> Bool { listSnapshot.needsWalletCheck(wallet) }
+    public func exceedsAutomaticVerificationLimit(_ wallet: WalletSnapshot) -> Bool { listSnapshot.exceedsAutomaticVerificationLimit(wallet) }
+    public func canEdit(_ wallet: WalletSnapshot) -> Bool { listSnapshot.canEdit(wallet) }
     public func canRename(_ wallet: WalletSnapshot, account: WalletAccount? = nil) -> Bool {
-        let presentation = walletPresentation
-        return presentation.isAvailable && presentation.wallets.contains {
-            $0.matchesRenameTarget(wallet, account: account)
-        }
+        listSnapshot.canRename(wallet, account: account)
     }
-
-    public func canExport(_ wallet: WalletSnapshot) -> Bool {
-        let presentation = walletPresentation
-        guard presentation.isAvailable, presentation.contains(wallet) else { return false }
-        if presentation.offersRecovery { return !wallet.accounts.isEmpty || wallet.isMnemonic }
-        return !wallet.accounts.isEmpty && !isWalletUnreadable(wallet) &&
-            validity.snapshot.checks[wallet.id]?.wallet.matchesDisplayedWallet(wallet) != false
-    }
-
+    public func canExport(_ wallet: WalletSnapshot) -> Bool { listSnapshot.canExport(wallet) }
     public func canUsePublicAccount(_ account: WalletAccount, wallet: WalletSnapshot) -> Bool {
-        guard verification(of: wallet) == .verified else { return false }
-        let presentation = walletPresentation
-        return presentation.permitsPublicActions && presentation.wallets.contains {
-            $0.hasSameAccountSource(as: wallet) && $0.hasAccountMatching(account)
-        }
-    }
-
-    private struct WalletPresentation {
-        let wallets: [WalletSnapshot]
-        let isStoreReady: Bool
-        let offersRecovery: Bool
-        let permitsPublicActions: Bool
-        var isAvailable: Bool { isStoreReady || offersRecovery }
-
-        func contains(_ wallet: WalletSnapshot) -> Bool {
-            wallets.contains { $0.matchesDisplayedWallet(wallet) }
-        }
-    }
-
-    private var walletPresentation: WalletPresentation {
-        let current = validity.snapshot
-        let recovery = current.recoveryWallets.map(\.wallet)
-        let displayedWallets: [WalletSnapshot]
-        if case .loaded(.corrupt) = current.status {
-            displayedWallets = recovery
-        } else if let corruptionRevision = current.lastCorruptionRevision,
-                  (published.store?.revision ?? 0) <= corruptionRevision {
-            displayedWallets = []
-        } else {
-            displayedWallets = wallets
-        }
-        let allowsPublicActions = published.store.map {
-            $0.revision > current.obsoleteInventoryThrough && $0.revision >= current.lastMutationRevision &&
-                $0.externalChangeRevision == current.externalChangeRevision
-        } ?? false
-        return WalletPresentation(wallets: displayedWallets,
-                                  isStoreReady: loadState == .ready && current.isValid,
-                                  offersRecovery: loadState == .failed(.corrupt) && !recovery.isEmpty,
-                                  permitsPublicActions: !recovery.isEmpty || allowsPublicActions)
+        listSnapshot.canUsePublicAccount(account, wallet: wallet)
     }
 
     private var validity: WalletStoreValidity { repository.validity }
@@ -313,12 +235,16 @@ public final class WalletsManager: NSObject {
         return !Task.isCancelled && result.ready && hasCurrentPublishedSnapshot
     }
 
-#if os(iOS) || os(visionOS)
     public func retryWalletLoad() async {
+#if os(iOS) || os(visionOS)
         await reloadForForeground()
         await approvalVaultHost?.waitForReconciliation()
+#else
+        await reloadFromStore()
+#endif
     }
 
+#if os(iOS) || os(visionOS)
     public func reloadForForeground() async {
         guard !Task.isCancelled else { return }
         let result = await sharedReload()
@@ -398,7 +324,7 @@ public final class WalletsManager: NSObject {
         let state: LoadState
         if current.isValid, hasLoadedSnapshot {
             state = .ready
-        } else if !current.recoveryWallets.isEmpty {
+        } else if current.hasRecoveryWallets {
             state = .failed(.corrupt)
         } else if showLoading, reloadTask != nil {
             state = .loading
@@ -425,7 +351,7 @@ public final class WalletsManager: NSObject {
     private func exportToken(for wallet: WalletSnapshot) async throws -> WalletStoreValidity.ExportToken {
         if loadState == .idle { _ = await reloadFromStore() }
         try Task.checkCancellation()
-        let presentation = walletPresentation
+        let presentation = listSnapshot
         guard presentation.isAvailable, presentation.wallets.contains(where: { $0.hasSameAccountSource(as: wallet) }) else {
             throw Error.keychainAccessFailure
         }
@@ -646,14 +572,14 @@ public final class WalletsManager: NSObject {
     }
 
     public func takeInitialBackupAuthorization(wallet: WalletSnapshot) async -> WalletAuthenticationGrant? {
-        guard isStoreReady, walletPresentation.contains(wallet),
+        guard isStoreReady, listSnapshot.contains(wallet),
               let initial = initialBackupBindings.removeValue(forKey: wallet.id),
               initial.encryptedMaterialDigest == wallet.encryptedMaterialDigest,
               initial.challenge.isPending(for: authorityID) else { return nil }
         let token = initial.binding.validity
         switch await repository.validateExportSource(initial.binding) {
         case .success(true):
-            guard !Task.isCancelled, token.isCurrent, isStoreReady, walletPresentation.contains(wallet) else { return nil }
+            guard !Task.isCancelled, token.isCurrent, isStoreReady, listSnapshot.contains(wallet) else { return nil }
             return initial.challenge.issueGrant(for: authorityID, credentialIdentity: .init(status: { [access = initial.access, authorityID] in
                 access.credentialStatus(for: authorityID)
             }))
@@ -864,7 +790,7 @@ public final class WalletsManager: NSObject {
     private func recoverAfterFailure(_ error: Swift.Error, wallet: WalletSnapshot?, access: WalletAccessSession) async {
         if let wallet, currentWallet(id: wallet.id)?.hasSameAccountSource(as: wallet) == true {
             switch error {
-            case Error.unreadableBackup where verification(of: wallet) != .verified:
+            case Error.unreadableBackup where listSnapshot.verification(of: wallet) != .verified:
                 if isStoreReady, !Task.isCancelled, access.permitsAuthenticatedPresentation(for: authorityID) {
                     _ = await sharedReload()
                     return
@@ -2345,12 +2271,6 @@ enum WalletAccountDerivation {
 }
 
 private extension WalletSnapshot {
-    func matchesRenameTarget(_ original: Self, account: WalletAccount?) -> Bool {
-        guard encryptedMaterialDigest != nil, hasSameAccountSource(as: original) else { return false }
-        guard let account else { return true }
-        return original.hasAccountMatching(account) && hasAccountMatching(account)
-    }
-
     func validateExportSource(_ current: WalletContainer, account: WalletAccount?) throws {
         guard let encryptedMaterialDigest, current.id == id, current.isMnemonic == isMnemonic,
               current.encryptedMaterialDigest == encryptedMaterialDigest else {

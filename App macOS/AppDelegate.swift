@@ -13,8 +13,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    private lazy var agent = Agent.shared
-    private lazy var walletsManager = ApplicationServices.shared.wallets
+    private lazy var services = ApplicationServices()
+    private lazy var agent = services.makeAgent()
     private var quitKeyboardShortcutMonitor: Any?
     private var startupTask: Task<Void, Never>?
     private var launchOpenPending = true
@@ -42,12 +42,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #if DEBUG
         AmbientPseudoLocalizationLaunchMode.recordFromEnvironment()
 #endif
-        accessLifecycle = MacWalletAccessLifecycle(access: ApplicationServices.shared.access)
+        accessLifecycle = MacWalletAccessLifecycle(access: services.access)
         installQuitKeyboardShortcutMonitor()
-        startupTask = Task { [weak self, walletsManager, agent] in
-            await walletsManager.start()
+        startupTask = Task { [weak self, services, agent] in
+            await services.wallets.start()
 #if BW_SAFARI_VM_TESTING
-            await SafariVMMutations.shared.processPending()
+            await services.processPendingMutations()
 #endif
             guard !Task.isCancelled else { return }
             self?.requestWalletOpen(.launch, using: agent.open)
@@ -62,13 +62,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         accessLifecycle?.checkActivation()
         agent.applicationDidBecomeActive()
         foregroundTask?.cancel()
-        foregroundTask = Task { [walletsManager] in
-            _ = await walletsManager.reloadFromStore()
+        foregroundTask = Task { [services] in
+            _ = await services.wallets.reloadFromStore()
 #if BW_SAFARI_VM_TESTING
-            await SafariVMMutations.shared.processPending()
+            await services.processPendingMutations()
 #endif
             guard !Task.isCancelled else { return }
-            await ApplicationServices.shared.requests.performMaintenance()
+            await services.requests.performMaintenance()
         }
     }
     
@@ -121,7 +121,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #if BW_SAFARI_VM_TESTING
         guard SafariVMFixtures.shared.activationPreparation == nil else { return }
 #endif
-        ApplicationServices.shared.access.recordInteraction()
+        services.access.recordInteraction()
         let windows = NSApplication.shared.windows.filter {
             $0.contentViewController != nil && ($0.isVisible || $0.isMiniaturized)
         }

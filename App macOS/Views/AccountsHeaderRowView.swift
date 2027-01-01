@@ -81,14 +81,13 @@ final class AccountsHeaderRowView: NSTableRowView {
         menu.popUp(positioning: nil, at: origin, in: self)
     }
 
-    func setup(wallet: WalletSnapshot?, delegate: AccountsHeaderDelegate? = nil,
+    func setup(wallet: WalletSnapshot?, name: String? = nil, delegate: AccountsHeaderDelegate? = nil,
                canEditAccounts: Bool = false, canExport: Bool = false, canRename: Bool = false) {
         self.wallet = wallet
         self.canEditAccounts = canEditAccounts
         self.canExport = canExport
         self.canRename = canRename
         headerDelegate = delegate
-        let name = wallet.flatMap { ApplicationServices.shared.metadata.getWalletName(wallet: $0) }
         hasName = name != nil
         titleButton.title = name ?? (wallet == nil ? Strings.privateKeyWallets : Strings.multicoinWallet)
         titleButton.setAccessibilityLabel(titleButton.title)

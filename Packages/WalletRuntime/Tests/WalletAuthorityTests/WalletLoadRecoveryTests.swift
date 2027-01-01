@@ -8,6 +8,37 @@ import XCTest
 
 @MainActor
 final class WalletLoadRecoveryTests: XCTestCase {
+    func testListSnapshotKeepsRowsAndActionsAtTheSameRevision() async throws {
+        let reader = makeReader()
+        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
+        await assertWalletReload(manager)
+        let displayed = manager.listSnapshot
+        let wallet = try XCTUnwrap(displayed.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+
+        reader.attributesStatus = errSecInteractionNotAllowed
+        await manager.handleExternalWalletStoreChange().value
+        let unavailable = manager.listSnapshot
+        XCTAssertEqual(unavailable.loadState, .failed(.unavailable))
+        XCTAssertEqual(unavailable.wallets, [wallet])
+        XCTAssertFalse(unavailable.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertFalse(unavailable.canEdit(wallet))
+        XCTAssertFalse(unavailable.canRename(wallet, account: account))
+        XCTAssertFalse(unavailable.canExport(wallet))
+
+        reader.attributesStatus = errSecSuccess
+        reader.attributes = []
+        reader.walletData = [:]
+        await manager.retryWalletLoad()
+        XCTAssertTrue(manager.listSnapshot.wallets.isEmpty)
+        XCTAssertFalse(manager.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertEqual(displayed.loadState, .ready)
+        XCTAssertTrue(displayed.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertTrue(displayed.canEdit(wallet))
+        XCTAssertTrue(displayed.canRename(wallet, account: account))
+        XCTAssertTrue(displayed.canExport(wallet))
+    }
+
     func testFailurePublishesStatusWithoutPublishingOrDiscardingCachedWallets() async throws {
         let reader = makeReader()
         var publications = 0
@@ -140,7 +171,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
                 XCTAssertEqual(manager.loadState, .failed(.corrupt))
                 XCTAssertEqual(manager.wallets, original)
                 XCTAssertTrue(manager.walletsForDisplay.isEmpty)
-                XCTAssertTrue(manager.repository.validity.snapshot.recoveryWallets.isEmpty)
+                XCTAssertFalse(manager.repository.validity.snapshot.hasRecoveryWallets)
                 XCTAssertFalse(manager.offersWalletRecovery)
                 XCTAssertFalse(manager.canExportWallets)
                 XCTAssertFalse(token.isCurrent)
@@ -1788,7 +1819,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
             XCTAssertEqual(manager.isStoreReady, !corrupt)
             XCTAssertEqual(manager.reviewCatalog() != nil, !corrupt)
             XCTAssertFalse(manager.offersWalletRecovery)
-            XCTAssertTrue(manager.repository.validity.snapshot.recoveryWallets.isEmpty)
+            XCTAssertFalse(manager.repository.validity.snapshot.hasRecoveryWallets)
             cancelRead.withLock { $0 = false }
             reader.walletData[cancelledID] = data
             await assertWalletReload(manager)
@@ -1812,7 +1843,7 @@ final class WalletLoadRecoveryTests: XCTestCase {
         validity.fail(try scan(), allowRecovery: false)
         guard case .retry = validity.accept(older, native: true) else { return XCTFail("Stale load was accepted") }
         validity.recordMutation(.init(), observed: 0)
-        XCTAssertEqual(validity.snapshot.status, .loaded(.corrupt(recoveryWallets: [])))
+        XCTAssertEqual(validity.snapshot.status, .loaded(.corrupt(WalletInventory())))
         XCTAssertThrowsError(try validity.token())
         reader.attributes = []
         guard case .loaded = validity.accept(try scan(), native: true) else { return XCTFail("Recovery failed") }
@@ -1882,6 +1913,43 @@ final class WalletLoadRecoveryTests: XCTestCase {
     }
 
 #if os(iOS) || os(visionOS)
+    func testRecoveryRequiresVerificationOfTheExactRecordBeforeManagerPublication() async throws {
+        let reader = makeReader()
+        let keychain = Keychain(copyMatching: reader.copyMatching)
+        let manager = WalletsManager(keychain: keychain)
+        await assertWalletReload(manager)
+        let original = manager.listSnapshot
+        let wallet = try XCTUnwrap(original.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let store = manager.repository.validity
+
+        reader.attributes.append(reader.walletAttributes(id: "broken"))
+        reader.walletData["broken"] = Data()
+        reader.walletData[wallet.id]?.append(0x20)
+        var read = WalletInventoryRead(baseline: store.snapshot)
+        try read.scan(keychain, invalidate: store.invalidateCachedInventory, checkCancellation: {})
+        store.fail(read)
+
+        let pending = manager.listSnapshot
+        XCTAssertEqual(pending.loadState, .ready)
+        XCTAssertFalse(pending.isAvailable)
+        XCTAssertTrue(try XCTUnwrap(pending.wallets.first).matchesDisplayedWallet(wallet))
+        XCTAssertTrue(pending.needsWalletCheck(wallet))
+        XCTAssertFalse(pending.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertTrue(original.canUsePublicAccount(account, wallet: wallet))
+
+        await assertWalletReload(manager, succeeds: false)
+        let recovered = manager.listSnapshot
+        XCTAssertTrue(recovered.offersRecovery)
+        XCTAssertTrue(recovered.canUsePublicAccount(account, wallet: wallet))
+        XCTAssertTrue(pending.needsWalletCheck(wallet))
+
+        store.noteExternalChange()
+        XCTAssertTrue(manager.listSnapshot.wallets.isEmpty)
+        XCTAssertTrue(manager.needsWalletCheck(wallet))
+        XCTAssertTrue(recovered.canUsePublicAccount(account, wallet: wallet))
+    }
+
     func testRecoveryRetriesOnlyForContradictoryComparisonResults() async throws {
         for change in ComparisonChange.allCases {
             try await assertRecoveryComparison(change)

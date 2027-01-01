@@ -3,6 +3,20 @@ import Observation
 import WalletAuthority
 import WalletDomain
 
+@MainActor
+protocol WalletImportStore: AnyObject {
+    func validateWalletInput(_ input: String) async -> WalletsManager.InputValidationResult
+    func prepareForImport() async -> Bool
+    func addWallet(input: String, inputPassword: String?, access: WalletAccessSession) async throws -> WalletSnapshot
+}
+
+extension WalletsManager: WalletImportStore {
+    func prepareForImport() async -> Bool {
+        if isStoreReady { return true }
+        return await reloadFromStore()
+    }
+}
+
 @MainActor @Observable
 final class WalletImportState {
     enum Phase: Equatable {
@@ -25,21 +39,9 @@ final class WalletImportState {
         fileprivate let revision: UInt64
     }
 
-    typealias Validation = @MainActor (String) async -> WalletsManager.InputValidationResult
-    typealias Preparation = @MainActor () async -> Bool
-    typealias Import = @MainActor (String, String?, WalletAccessSession) async throws -> WalletSnapshot
     typealias PasswordReply = @MainActor (String?) -> Void
 
-    static let validateInput: Validation = { await ApplicationServices.shared.wallets.validateWalletInput($0) }
-    static let prepareStore: Preparation = {
-        let wallets = ApplicationServices.shared.wallets
-        if wallets.isStoreReady { return true }
-        return await wallets.reloadFromStore()
-    }
-    static let importWallet: Import = {
-        try await ApplicationServices.shared.wallets.addWallet(input: $0, inputPassword: $1, access: $2)
-    }
-
+    private let store: any WalletImportStore
     private let readInput: () -> String?
     private let validateAccess: () -> Bool
     private let requireAccess: () throws -> WalletAccessSession
@@ -54,8 +56,9 @@ final class WalletImportState {
     var submitTitle: String { phase == .failed ? Strings.tryAgain : Strings.ok }
     var inputError: String? { validation == .inputTooLarge ? Strings.importInputTooLarge : nil }
 
-    init(readInput: @escaping () -> String?, validateAccess: @escaping () -> Bool,
+    init(store: any WalletImportStore, readInput: @escaping () -> String?, validateAccess: @escaping () -> Bool,
          requireAccess: @escaping () throws -> WalletAccessSession, onEvent: @escaping (Event) -> Void) {
+        self.store = store
         self.readInput = readInput
         self.validateAccess = validateAccess
         self.requireAccess = requireAccess
@@ -64,16 +67,16 @@ final class WalletImportState {
 
     isolated deinit { task?.cancel() }
 
-    func validate(using validate: @escaping Validation, proceed: (() -> Void)? = nil) {
+    func validate(proceed: (() -> Void)? = nil) {
         guard phase.acceptsInput, validateAccess(), let input = readInput() else { return }
         cancelTask()
         let revision = revision
         hasInput = !input.isEmpty
         validation = .invalid
         phase = .editing
-        task = Task { [weak self] in
+        task = Task { [weak self, store] in
             guard !Task.isCancelled else { return }
-            let result = await validate(input)
+            let result = await store.validateWalletInput(input)
             guard let self, isCurrent(revision), readInput() == input else { return }
             task = nil
             validation = result
@@ -83,12 +86,11 @@ final class WalletImportState {
         onEvent(.changed)
     }
 
-    func submit(prepareStore: @escaping Preparation, importWallet: @escaping Import,
-                requestPassword: (@escaping PasswordReply) -> Void) {
+    func submit(requestPassword: (@escaping PasswordReply) -> Void) {
         guard canSubmit, validateAccess(), let input = readInput() else { return }
         cancelTask()
         guard validation == .requiresPassword else {
-            start(input: input, password: nil, prepareStore: prepareStore, importWallet: importWallet)
+            start(input: input, password: nil)
             return
         }
 
@@ -103,19 +105,19 @@ final class WalletImportState {
                 onEvent(.changed)
                 return
             }
-            start(input: input, password: password, prepareStore: prepareStore, importWallet: importWallet)
+            start(input: input, password: password)
         }
     }
 
-    private func start(input: String, password: String?, prepareStore: @escaping Preparation, importWallet: @escaping Import) {
+    private func start(input: String, password: String?) {
         let revision = revision
         phase = .preparing
-        task = Task { [weak self] in
+        task = Task { [weak self, store] in
             guard self?.isCurrent(revision) == true else { return }
             do {
-                guard await prepareStore() else { throw WalletsManager.LoadFailure.unavailable }
+                guard await store.prepareForImport() else { throw WalletsManager.LoadFailure.unavailable }
                 guard let session = try self?.beginImport(revision) else { return }
-                let wallet = try await importWallet(input, password, session)
+                let wallet = try await store.addWallet(input: input, inputPassword: password, access: session)
                 guard let self, isCurrent(revision) else { return }
                 task = nil
                 phase = .completed

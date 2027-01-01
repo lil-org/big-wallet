@@ -151,7 +151,7 @@ final class OnboardingCancellationTests: XCTestCase {
         let credentials = WalletCredentials(keychain: keychain, messages: .testingEnglish, authorityID: UUID(), authentication: authentication)
         var events = [StartupCredentialCoordinator.Event]()
         let flow = StartupCredentialCoordinator(dependencies: .init(
-            credentials: credentials, attemptBiometrics: { try await credentials.attemptBiometricsCheckingCredential(reason: $0, challenge: $1) }
+            credentials: credentials
         )) { events.append($0) }
         defer { flow.cancel() }
         flow.requestAccess()
@@ -332,7 +332,7 @@ final class OnboardingCancellationTests: XCTestCase {
 
     func testExplicitStartupUnlockOpensAccountsAfterTheOriginalOpenWasCanceledByLock() async throws {
         let fixture = WalletAccessTestFixture()
-        let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+        let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
             credentials: fixture.credentials, attemptBiometrics: { _, _ in nil }, access: fixture.access
         ))
         let windowSnapshot = TestWindowSnapshot()
@@ -375,7 +375,7 @@ final class OnboardingCancellationTests: XCTestCase {
         for change in Change.allCases {
             let fixture = WalletAccessTestFixture()
             let previous = try fixture.unlock()
-            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: fixture.credentials, canCreatePassword: true,
                 attemptBiometrics: { _, _ in nil }, access: fixture.access
             ))
@@ -436,7 +436,7 @@ final class OnboardingCancellationTests: XCTestCase {
         for locksAgain in [false, true] {
             let fixture = WalletAccessTestFixture()
             try fixture.unlock()
-            let agent = Agent(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
+            let agent = Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: .init(
                 credentials: fixture.credentials, attemptBiometrics: { _, _ in nil }, access: fixture.access
             ))
             let windowSnapshot = TestWindowSnapshot()
@@ -602,7 +602,7 @@ final class OnboardingCancellationTests: XCTestCase {
             let reads = fixture.passwordReads
             for _ in 0..<3 {
                 agent.applicationDidBecomeActive()
-                NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+                NotificationCenter.default.post(name: .walletsChanged, object: nil)
             }
             XCTAssertEqual(fixture.passwordReads, reads)
             XCTAssertFalse(windowSnapshot.newWindows.contains {
@@ -690,7 +690,7 @@ final class OnboardingCancellationTests: XCTestCase {
             for _ in 0..<3 {
                 agent.open()
                 agent.applicationDidBecomeActive()
-                NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+                NotificationCenter.default.post(name: .walletsChanged, object: nil)
             }
             oldForm?.submit()
             if let oldForm { oldForm.cancel() }
@@ -877,9 +877,8 @@ final class OnboardingCancellationTests: XCTestCase {
         let fixture = OnboardingKeychainFixture()
         let handoff = HandoffGate()
         var events = [StartupCredentialCoordinator.Event]()
-        var dependencies = dependencies(fixture)
-        dependencies.canCreatePassword = false
-        dependencies.openDock = { await handoff.open() }
+        let dependencies = StartupCredentialCoordinator.Dependencies(credentials: fixture.credentials,
+            canCreatePassword: false, attemptBiometrics: { _, _ in nil }, openDock: { await handoff.open() })
         let flow = StartupCredentialCoordinator(dependencies: dependencies) { events.append($0) }
         defer { flow.cancel(); handoff.completeAll() }
         flow.requestAccess()
@@ -914,7 +913,7 @@ final class OnboardingCancellationTests: XCTestCase {
 
     func testCommittedPasswordCreationNotifiesAfterItsFlowCloses() async throws {
         let fixture = OnboardingKeychainFixture(postCreation: {
-            NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+            NotificationCenter.default.post(name: .walletsChanged, object: nil)
         })
         fixture.allowsCreation = true
         let agent = makeAgent(fixture)
@@ -924,7 +923,7 @@ final class OnboardingCancellationTests: XCTestCase {
         let password = try XCTUnwrap(window.contentViewController as? PasswordViewController)
         let changed = expectation(description: "Committed password notifies storage")
         changed.assertForOverFulfill = false
-        let observer = NotificationCenter.default.addObserver(forName: Notification.Name("walletsChanged"), object: nil, queue: nil) { _ in changed.fulfill() }
+        let observer = NotificationCenter.default.addObserver(forName: .walletsChanged, object: nil, queue: nil) { _ in changed.fulfill() }
         defer { NotificationCenter.default.removeObserver(observer) }
         fixture.afterInsertion = { [weak window] in MainActor.assumeIsolated { window?.close() } }
         defer { fixture.afterInsertion = nil }
@@ -1009,17 +1008,14 @@ final class OnboardingCancellationTests: XCTestCase {
     private enum Stage { case welcome, create, repeatPassword, returnedWelcome }
 
     private func dependencies(_ fixture: OnboardingKeychainFixture, authentication: AuthenticationGate? = nil) -> StartupCredentialCoordinator.Dependencies {
-        var dependencies = StartupCredentialCoordinator.Dependencies()
-        dependencies.credentials = fixture.credentials
-        dependencies.canCreatePassword = true
-        dependencies.attemptBiometrics = { _, challenge in
-            fixture.authentication(await authentication?.attempt(), challenge: challenge)
-        }
-        return dependencies
+        StartupCredentialCoordinator.Dependencies(credentials: fixture.credentials, canCreatePassword: true,
+            attemptBiometrics: { _, challenge in
+                fixture.authentication(await authentication?.attempt(), challenge: challenge)
+            })
     }
 
     private func makeAgent(_ fixture: OnboardingKeychainFixture, authentication: AuthenticationGate? = nil) -> Agent {
-        Agent(approvalInbox: ApprovalInbox(), credentialDependencies: dependencies(fixture, authentication: authentication))
+        Agent.testing(approvalInbox: ApprovalInbox(), credentialDependencies: dependencies(fixture, authentication: authentication))
     }
 
     private func makeFlow(_ fixture: OnboardingKeychainFixture, authentication: AuthenticationGate? = nil, onEvent: @escaping (StartupCredentialCoordinator.Event) -> Void = { _ in }) -> StartupCredentialCoordinator {

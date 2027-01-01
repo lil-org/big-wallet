@@ -21,7 +21,7 @@ final class ApproveViewController: WalletAccessViewController, NativeWalletProte
     private var completion: ((ApproveViewController, Decision) -> Void)?
     private var decisionState = DecisionState.reviewing
     private var isRetiredForAccess = false
-    var metadata = ApplicationServices.shared.metadata
+    private let names: AccountNames
     private var displayedAccountName: String?
     var localWindowCloseCompletion: (() -> Void)?
 
@@ -29,8 +29,9 @@ final class ApproveViewController: WalletAccessViewController, NativeWalletProte
     private var canApprove: Bool { canReview && (solanaClusterOptions == nil || presentation.selectedCluster != nil) }
 
     init(subject: ApprovalSubject, meta: String, account: WalletAccount, walletId: String,
-         solanaClusterOptions: SolanaClusterOptions? = nil, review: NativeApprovalReview, access: NativeWalletAccess,
+         solanaClusterOptions: SolanaClusterOptions? = nil, review: NativeApprovalReview, access: NativeWalletAccess, names: AccountNames,
          completion: @escaping (ApproveViewController, Decision) -> Void) {
+        self.names = names
         self.walletId = walletId
         self.review = review
         self.completion = completion
@@ -104,7 +105,7 @@ final class ApproveViewController: WalletAccessViewController, NativeWalletProte
 
     @objc private func updateDisplayedMeta() {
         guard !isRetiredForAccess, decisionState != .finished, review.isActive, walletAccess.validateCurrentAccess() else { return }
-        let name = metadata.getAccountName(walletId: walletId, account: account) ?? account.croppedAddress
+        let name = names.label(for: account, walletID: walletId)
         guard name != displayedAccountName else { return }
         presentation.show(icon: .accountImageAttachment(account: account), name: name, address: account.address, message: meta)
         displayedAccountName = name

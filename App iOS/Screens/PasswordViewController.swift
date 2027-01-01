@@ -4,8 +4,16 @@ import UIKit
 
 class PasswordViewController: UIViewController, WalletAccessObserver {
 
-    var credentials = ApplicationServices.shared.credentials
-    var access = ApplicationServices.shared.access
+    let access: WalletAccessController
+    private var credentials: WalletCredentials { access.credentials }
+
+    init(access: WalletAccessController) {
+        self.access = access
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     var waitBeforeLocalAuthentication: @MainActor () async throws -> Void = {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -222,10 +230,8 @@ class PasswordViewController: UIViewController, WalletAccessObserver {
         switch presentation.step {
         case .create:
             if passwordTextField.text?.isOkAsPassword == true {
-                let passwordViewController = PasswordViewController()
+                let passwordViewController = PasswordViewController(access: access)
                 passwordViewController.passwordToRepeat = passwordTextField.text
-                passwordViewController.credentials = credentials
-                passwordViewController.access = access
                 clearPasswordDrafts()
                 navigationController?.pushViewController(passwordViewController, animated: true)
             } else {

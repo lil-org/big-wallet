@@ -158,7 +158,7 @@ struct WalletRecord {
     }
 }
 
-struct WalletInventory: Sendable {
+struct WalletInventory: Equatable, Sendable {
     let wallets: [WalletSnapshot]
     let byID: [String: WalletRecordVersion]
 
@@ -173,6 +173,11 @@ struct WalletInventory: Sendable {
         } else {
             wallets = records.map(\.snapshot)
         }
+    }
+
+    init(recovery: [WalletRecordVersion]) {
+        wallets = recovery.map(\.wallet)
+        byID = Dictionary(uniqueKeysWithValues: recovery.lazy.map { ($0.wallet.id, $0) })
     }
 }
 
@@ -298,13 +303,24 @@ final class WalletStoreValidity: Sendable {
 
     struct Verification: Equatable, Sendable {
         var credential: WalletCredentialVersion?
-        var checks = [String: WalletCheck]()
+        let checks: [String: WalletCheck]
+        let listChecks: [String: WalletListSnapshot.Check]
+
+        init(credential: WalletCredentialVersion? = nil, checks: [String: WalletCheck] = [:]) {
+            self.credential = credential
+            self.checks = checks
+            listChecks = checks.mapValues { .init(wallet: $0.wallet, sourceDigest: $0.sourceDigest, result: $0.result) }
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.credential == rhs.credential && lhs.checks == rhs.checks
+        }
     }
 
     enum LoadOutcome: Equatable, Sendable {
         case valid
         case unavailable
-        case corrupt(recoveryWallets: [WalletRecordVersion])
+        case corrupt(WalletInventory)
     }
 
     enum Status: Equatable, Sendable {
@@ -408,8 +424,10 @@ final class WalletStoreValidity: Sendable {
         }
 
         mutating func install(_ next: Verification) {
-            observeCredential(next.credential)
-            verification.checks = next.checks
+            if let credential = next.credential { bindCredential(credential) }
+            var updated = next
+            updated.credential = next.credential ?? verification.credential
+            verification = updated
         }
 
         mutating func transition(to status: Status) {
@@ -418,12 +436,12 @@ final class WalletStoreValidity: Sendable {
         }
 
         mutating func installRecovery(_ records: [WalletRecordVersion]) {
-            let previous = Dictionary(uniqueKeysWithValues: recoveryWallets.map { ($0.wallet.id, $0) })
-            let recovery = records.map { record in
+            let previous = recovery?.byID ?? [:]
+            let versions = records.map { record in
                 if let existing = previous[record.wallet.id], existing == record { return existing }
                 return WalletRecordVersion(wallet: record.wallet, sourceDigest: record.sourceDigest)
             }
-            transition(to: .loaded(.corrupt(recoveryWallets: recovery)))
+            transition(to: .loaded(.corrupt(WalletInventory(recovery: versions))))
         }
 
         mutating func invalidateInventory() {
@@ -449,11 +467,13 @@ final class WalletStoreValidity: Sendable {
 
         @discardableResult
         mutating func retainRecovery(where matches: (WalletRecordVersion) -> Bool) -> Bool {
-            let previous = recoveryWallets
-            guard !previous.isEmpty else { return false }
-            let retained = previous.filter(matches)
-            guard retained.count != previous.count else { return false }
-            transition(to: .loaded(.corrupt(recoveryWallets: retained)))
+            guard let recovery, !recovery.wallets.isEmpty else { return false }
+            let retained = recovery.wallets.compactMap { wallet -> WalletRecordVersion? in
+                guard let record = recovery.byID[wallet.id], matches(record) else { return nil }
+                return record
+            }
+            guard retained.count != recovery.wallets.count else { return false }
+            transition(to: .loaded(.corrupt(WalletInventory(recovery: retained))))
             return true
         }
 
@@ -465,13 +485,14 @@ final class WalletStoreValidity: Sendable {
         var unavailableWalletIDs: Set<String> {
             Set(checks.compactMap { $0.value.result == .verified ? nil : $0.key })
         }
-        var recoveryWallets: [WalletRecordVersion] {
-            guard case .loaded(.corrupt(let wallets)) = status else { return [] }
-            return wallets
+        var recovery: WalletInventory? {
+            guard case .loaded(.corrupt(let inventory)) = status else { return nil }
+            return inventory
         }
+        var hasRecoveryWallets: Bool { recovery?.wallets.isEmpty == false }
 
         func recoveryRecord(for walletID: String) -> WalletRecordVersion? {
-            recoveryWallets.first { $0.wallet.id == walletID }
+            recovery?.byID[walletID]
         }
 
         func exportRecord(for walletID: String) -> WalletRecordVersion? {
@@ -691,7 +712,7 @@ final class WalletStoreValidity: Sendable {
 
     func recordMutation(_ inventory: WalletInventory, observed: UInt64) {
         state.withLock {
-            $0.verification.checks.removeAll()
+            $0.verification = Verification(credential: $0.verification.credential)
             $0.inventory = inventory
             $0.lastMutationRevision = $0.revision &+ 1
             if !inventory.hasCurrentVersions { $0.invalidateInventory() }
@@ -729,7 +750,7 @@ final class WalletStoreValidity: Sendable {
             if state.isValid, let record = state.inventory.byID[wallet.id] {
                 return ExportToken(store: self, epoch: state.epoch, record: record, isRecovery: false)
             }
-            guard let source = state.recoveryWallets.first(where: { $0.wallet.matchesDisplayedWallet(wallet) }) else {
+            guard let source = state.recoveryRecord(for: wallet.id), source.wallet.matchesDisplayedWallet(wallet) else {
                 throw WalletsManager.Error.keychainAccessFailure
             }
             return ExportToken(store: self, epoch: state.epoch, record: source, isRecovery: true)

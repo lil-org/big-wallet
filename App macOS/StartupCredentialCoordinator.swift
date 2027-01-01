@@ -13,15 +13,30 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
 
     @MainActor
     struct Dependencies {
-        var credentials = ApplicationServices.shared.credentials
-        var canCreatePassword = CurrentApp.canCreatePassword
-        var attemptBiometrics: @MainActor (String, WalletAuthenticationChallenge) async throws -> WalletAuthenticationResult? = {
-            let credentials = ApplicationServices.shared.credentials
-            guard credentials.canUseBiometrics else { return nil }
-            return try await credentials.attemptBiometricsCheckingCredential(reason: $0, challenge: $1)
+        typealias Biometrics = @MainActor (String, WalletAuthenticationChallenge) async throws -> WalletAuthenticationResult?
+
+        let credentials: WalletCredentials
+        let canCreatePassword: Bool
+        let attemptBiometrics: Biometrics
+        let openDock: @MainActor () async -> Bool
+        let access: WalletAccessController
+
+        init(access: WalletAccessController) {
+            self.init(credentials: access.credentials, access: access)
         }
-        var openDock: @MainActor () async -> Bool = DockAppLauncher.openDockApp
-        var access: WalletAccessController?
+
+        init(credentials: WalletCredentials, canCreatePassword: Bool = CurrentApp.canCreatePassword,
+             attemptBiometrics: Biometrics? = nil, openDock: @escaping @MainActor () async -> Bool = DockAppLauncher.openDockApp,
+             access: WalletAccessController? = nil) {
+            self.credentials = credentials
+            self.canCreatePassword = canCreatePassword
+            self.attemptBiometrics = attemptBiometrics ?? { reason, challenge in
+                guard credentials.canUseBiometrics else { return nil }
+                return try await credentials.attemptBiometricsCheckingCredential(reason: reason, challenge: challenge)
+            }
+            self.openDock = openDock
+            self.access = access ?? WalletAccessController(credentials: credentials)
+        }
     }
 
     private enum State {
@@ -41,10 +56,10 @@ final class StartupCredentialCoordinator: NSObject, WalletAccessObserver {
     private var closeObserver: NativeApprovalWindowCloseObserver?
     private(set) var windowController: WalletWindowController?
 
-    init(dependencies: Dependencies = Dependencies(), needsAccess: @escaping @MainActor () -> Bool = { true },
+    init(dependencies: Dependencies, needsAccess: @escaping @MainActor () -> Bool = { true },
          onEvent: @escaping (Event) -> Void) {
         self.dependencies = dependencies
-        access = dependencies.access ?? WalletAccessController(credentials: dependencies.credentials)
+        access = dependencies.access
         self.needsAccess = needsAccess
         self.onEvent = onEvent
         super.init()

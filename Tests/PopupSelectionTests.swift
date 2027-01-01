@@ -650,7 +650,7 @@ final class PopupSelectionTests: XCTestCase, PopupTestSupport {
             let renderedPresentation = PopupReviewSnapshot(reviewToken: presentation.reviewToken,
                 content: presentation.content, reviewCatalog: presentation.reviewCatalog, feedback: presentation.feedback,
                 networkCatalog: .init(networks: [network], customNetworkIDs: [network.chainId]))
-            let state = PopupApprovalStatePresenter(environment: popupPresentationEnvironment(), messages: ApplicationServices.shared.messages).state(
+            let state = PopupApprovalStatePresenter(environment: popupPresentationEnvironment(), messages: RuntimeResources.messages).state(
                 id: session.handle.id, presentation: .review(renderedPresentation))
             guard case .review(let rendered, _, _) = state.content,
                   case .accountSelection(let selection) = rendered.content else {

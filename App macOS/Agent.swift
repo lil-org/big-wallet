@@ -82,9 +82,22 @@ class Agent: NSObject, WalletAccessObserver {
     }
 
     @MainActor
+    struct ApprovalServices {
+        let wallets: WalletsManager
+        let names: AccountNames
+        let networks: Networks
+        let transactions: ApproveTransactionViewController.Services
+        let messages: AuthorityMessages
+#if BW_SAFARI_VM_TESTING
+        var observeRetirement: ((RequestHandle, String) -> Void)?
+#endif
+    }
+
+    @MainActor
     final class ActiveApproval {
         typealias Authentication = @MainActor (NSWindow?, AuthenticationReason, WalletAuthenticationChallenge, NativeApprovalReview) async -> WalletAuthenticationResult
         private let authenticate: Authentication
+        private let services: ApprovalServices
         let coordinator: NativeApprovalCoordinator
         let walletAccess: NativeWalletAccess
         private let unlockWallet: (WalletWindowController) -> Void
@@ -93,11 +106,7 @@ class Agent: NSObject, WalletAccessObserver {
             isDismissed = true
             coordinator.reject()
 #if BW_SAFARI_VM_TESTING
-            SafariVMFixtures.shared.observeApprovalRetirement(
-                handle: coordinator.handle,
-                windowIdentifier: fixtureWindowIdentifier,
-                bridge: ApplicationServices.shared.requests
-            )
+            services.observeRetirement?(coordinator.handle, fixtureWindowIdentifier)
 #endif
         }
 #if BW_SAFARI_VM_TESTING
@@ -122,9 +131,10 @@ class Agent: NSObject, WalletAccessObserver {
             }
         }
 
-        init(coordinator: NativeApprovalCoordinator, access: WalletAccessController,
+        init(coordinator: NativeApprovalCoordinator, access: WalletAccessController, services: ApprovalServices,
              authenticate: @escaping Authentication = { await Window.authenticate(in: $0, reason: $1, challenge: $2, review: $3) },
              unlock: @escaping (WalletWindowController) -> Void = { _ in }) {
+            self.services = services
             self.authenticate = authenticate
             self.coordinator = coordinator
             walletAccess = NativeWalletAccess(access)
@@ -179,12 +189,13 @@ class Agent: NSObject, WalletAccessObserver {
         }
     }
 
-    static let shared = Agent()
 #if BW_SAFARI_VM_TESTING
     private static var didRequestSafariVMExtensionState = false
 #endif
     private var isReady = false
     private let credentialDependencies: StartupCredentialCoordinator.Dependencies
+    private let walletList: WalletListServices
+    private let approvalServices: ApprovalServices
     private let access: WalletAccessController
     private let makeApprovalCoordinator: @MainActor (RequestHandle, NativeDeliveryNonce) -> NativeApprovalCoordinator
     private var hasLiveApprovalAwaitingAccess: Bool {
@@ -320,38 +331,23 @@ class Agent: NSObject, WalletAccessObserver {
     }
 #endif
 
-    private override init() {
-        let access = ApplicationServices.shared.access
-        self.access = access
-        var dependencies = StartupCredentialCoordinator.Dependencies()
-        dependencies.access = access
-        credentialDependencies = dependencies
-        makeApprovalCoordinator = Self.liveApprovalCoordinator
-        super.init()
-        access.addObserver(self)
-    }
-
     init(
-        approvalInbox: ApprovalInbox<ActiveApproval>,
-        credentialDependencies: StartupCredentialCoordinator.Dependencies = .init(),
-        makeApprovalCoordinator: (@MainActor (RequestHandle, NativeDeliveryNonce) -> NativeApprovalCoordinator)? = nil
+        approvalInbox: ApprovalInbox<ActiveApproval> = .init(),
+        credentialDependencies: StartupCredentialCoordinator.Dependencies,
+        walletList: WalletListServices, approvalServices: ApprovalServices,
+        makeApprovalCoordinator: @escaping @MainActor (RequestHandle, NativeDeliveryNonce) -> NativeApprovalCoordinator
     ) {
         self.approvalInbox = approvalInbox
-        var dependencies = credentialDependencies
-        let access = dependencies.access ?? WalletAccessController(credentials: dependencies.credentials)
-        dependencies.access = access
-        self.credentialDependencies = dependencies
-        self.access = access
-        self.makeApprovalCoordinator = makeApprovalCoordinator ?? Self.liveApprovalCoordinator
+        self.credentialDependencies = credentialDependencies
+        self.access = credentialDependencies.access
+        self.walletList = walletList
+        self.approvalServices = approvalServices
+        self.makeApprovalCoordinator = makeApprovalCoordinator
         super.init()
         access.addObserver(self)
     }
 
     isolated deinit { access.removeObserver(self) }
-
-    private static func liveApprovalCoordinator(handle: RequestHandle, nonce: NativeDeliveryNonce) -> NativeApprovalCoordinator {
-        ApplicationServices.shared.makeNativeApprovalCoordinator(handle: handle, nativeDeliveryNonce: nonce)
-    }
 
     private var requiresExplicitUnlock: Bool {
         access.isLocked && access.hasLocked
@@ -574,14 +570,14 @@ class Agent: NSObject, WalletAccessObserver {
                 extras.forEach { $0.close() }
             }
             if walletWindowController.contentViewController is WalletLockedViewController {
-                let accounts = AccountsListViewController(access: NativeWalletAccess(access))
+                let accounts = AccountsListViewController(access: NativeWalletAccess(access), services: walletList)
                 walletWindowController.installProtectedContent(accounts, access: accounts.walletAccess, didInstall: didInstall)
             } else {
                 didInstall()
             }
             return
         }
-        let accountsList = AccountsListViewController(access: NativeWalletAccess(access))
+        let accountsList = AccountsListViewController(access: NativeWalletAccess(access), services: walletList)
         let windowController = Window.showNew(closeOthers: CurrentApp.isDockApp, activates: false)
         windowController.bindAccess(access) { [weak self] in self?.unlockWallet() }
         walletWindowController = windowController
@@ -596,7 +592,7 @@ class Agent: NSObject, WalletAccessObserver {
         guard let coordinator = approvalInbox.coordinator(for: key),
               coordinator.isAwaitingAuthentication else { return }
         if approvalInbox.active(for: key) == nil {
-            let approval = ActiveApproval(coordinator: coordinator, access: access, unlock: { [weak self] in self?.unlockWallet(from: $0) })
+            let approval = ActiveApproval(coordinator: coordinator, access: access, services: approvalServices, unlock: { [weak self] in self?.unlockWallet(from: $0) })
             guard approvalInbox.activate(approval, for: key) else { return }
         }
         coordinator.resumeAfterAuthentication(authorization: authorization)
@@ -689,9 +685,9 @@ extension Agent.ActiveApproval {
         case .waiting:
             showWaiting()
         case .retryRequired(let message) where message == .preflightExpired || message == .nonceConflict:
-            showFailureSurface(retry: true, reason: Strings.sendTransaction, detail: ApplicationServices.shared.messages[message])
+            showFailureSurface(retry: true, reason: Strings.sendTransaction, detail: services.messages[message])
         case .retryRequired(let message):
-            showFailureSurface(retry: true, reason: ApplicationServices.shared.messages[message])
+            showFailureSurface(retry: true, reason: services.messages[message])
         case .rejecting:
             showFailureSurface()
         case .interrupted:
@@ -719,7 +715,10 @@ extension Agent.ActiveApproval {
             let controller = ApproveTransactionViewController(
                 action: action,
                 review: review,
-                access: walletAccess
+                access: walletAccess,
+                names: services.names,
+                services: services.transactions,
+                authenticate: { [authenticate] in await authenticate($0, .sendTransaction, $1, $2) }
             ) { [weak self] approval in
                 guard let self, validateActions(for: review) else {
                     approval?.authorization.invalidate()
@@ -826,7 +825,8 @@ extension Agent.ActiveApproval {
             } ? network : nil
             coordinator.approveAccounts(accounts, ethereumNetwork: ethereumNetwork, review: review)
         }
-        let controller = NativeAccountSelectionViewController(accountSelection: session, access: walletAccess)
+        let controller = NativeAccountSelectionViewController(accountSelection: session, access: walletAccess,
+            walletsManager: services.wallets, names: services.names, networks: services.networks)
         guard let window = approvalWindow() else { return }
         installProtectedContent(controller, in: window)
     }
@@ -846,7 +846,8 @@ extension Agent.ActiveApproval {
             walletId: action.walletId,
             solanaClusterOptions: action.solanaClusterOptions,
             review: review,
-            access: walletAccess
+            access: walletAccess,
+            names: services.names
         ) { [weak self, weak window] source, decision in
             guard let self, validateActions(for: review), window?.contentViewController === source else { return }
             guard case .approved(let cluster) = decision else {

@@ -15,12 +15,12 @@ final class AccountsListViewControllerTests: XCTestCase {
         let recovery = CustomNetworkRecovery(archive: Data([1, 2, 3]))
         var preparations = 0
         var resets = 0
-        host.controller.prepareCustomNetworkRecovery = { access in
+        host.actions.prepareRecovery = { access in
             XCTAssertTrue(access === session)
             preparations += 1
             return recovery
         }
-        host.controller.recoverCustomNetworks = { token, access in
+        host.actions.recover = { token, access in
             XCTAssertEqual(token.archive, recovery.archive)
             XCTAssertTrue(access === session)
             resets += 1
@@ -42,8 +42,8 @@ final class AccountsListViewControllerTests: XCTestCase {
     func testHealthyCustomNetworksDoNotOfferAReset() async throws {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
-        host.controller.prepareCustomNetworkRecovery = { _ in nil }
-        host.controller.recoverCustomNetworks = { _, _ in XCTFail("Healthy networks were reset") }
+        host.actions.prepareRecovery = { _ in nil }
+        host.actions.recover = { _, _ in XCTFail("Healthy networks were reset") }
 
         host.controller.repairCustomNetworks()
 
@@ -58,12 +58,12 @@ final class AccountsListViewControllerTests: XCTestCase {
             let inspection = TestGate<Void>()
             defer { inspection.resolve(()) }
             let inspected = expectation(description: "Network inspection started")
-            host.controller.prepareCustomNetworkRecovery = { _ in
+            host.actions.prepareRecovery = { _ in
                 inspected.fulfill()
                 await inspection.wait()
                 return nil
             }
-            host.controller.recoverCustomNetworks = { _, _ in XCTFail("Healthy networks were reset") }
+            host.actions.recover = { _, _ in XCTFail("Healthy networks were reset") }
             try await host.begin(operation)
 
             host.controller.repairCustomNetworks()
@@ -100,12 +100,53 @@ final class AccountsListViewControllerTests: XCTestCase {
         controller.saveName(for: try XCTUnwrap(host.manager.wallets.first)) { _ in await rename.wait() }
         XCTAssertTrue(edits.isSavingName)
         XCTAssertTrue(controller.validateMenuItem(item))
-        controller.prepareCustomNetworkRecovery = { _ in nil }
+        host.actions.prepareRecovery = { _ in nil }
         controller.repairCustomNetworks()
         await expectEventually { host.sheetContains(Strings.customNetworksReady) }
         XCTAssertTrue(edits.isSavingName)
         rename.resolve(())
         await expectEventually { edits.isEmpty }
+    }
+
+    func testNetworkRepairRestoresWalletMenuWhenRenameFinishesDuringConfirmation() async throws {
+        for reset in [false, true] {
+            let host = try await WalletOperationRecoveryHost()
+            defer { host.close() }
+            let controller = host.controller
+            let edits = try XCTUnwrap((host.window.windowController as? WalletWindowController)?.walletEdits)
+            let header = try XCTUnwrap(controller.tableView.rowView(atRow: 0, makeIfNecessary: true) as? AccountsHeaderRowView)
+            let menu = PopupRecordingMenu()
+            menu.delegate = header
+            header.titleButton.menu = menu
+            var enabled = [Bool]()
+            menu.onPopup = { [weak menu] in
+                enabled = menu?.items.filter { !$0.isSeparatorItem }.map(\.isEnabled) ?? []
+            }
+
+            let rename = TestGate<Void>()
+            defer { rename.resolve(()) }
+            controller.saveName(for: try XCTUnwrap(host.manager.wallets.first)) { _ in await rename.wait() }
+            XCTAssertTrue(edits.isSavingName)
+            host.actions.prepareRecovery = { _ in CustomNetworkRecovery(archive: Data()) }
+            host.actions.recover = { _, _ in XCTAssertTrue(reset) }
+            controller.repairCustomNetworks()
+            await expectEventually { host.sheetContains(Strings.resetCustomNetworks) }
+            rename.resolve(())
+            await expectEventually { edits.isEmpty }
+            header.showMenu()
+            XCTAssertEqual(enabled, [false, false, false, false])
+
+            let confirmation = try XCTUnwrap(host.window.attachedSheet)
+            host.window.endSheet(confirmation, returnCode: reset ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+            if reset {
+                await expectEventually { host.sheetContains(Strings.customNetworksReset) }
+                host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertFirstButtonReturn)
+            }
+            await expectEventually { host.window.attachedSheet == nil && controller.tableView.isEnabled }
+            XCTAssertTrue(controller.tableView.rowView(atRow: 0, makeIfNecessary: false) === header)
+            header.showMenu()
+            XCTAssertEqual(enabled, [true, true, true, true])
+        }
     }
 
     func testDeferredRenameFailureWaitsForNetworkRepairToFinish() async throws {
@@ -126,11 +167,11 @@ final class AccountsListViewControllerTests: XCTestCase {
 
             let inspection = TestGate<Void>()
             defer { inspection.resolve(()) }
-            host.controller.prepareCustomNetworkRecovery = { _ in
+            host.actions.prepareRecovery = { _ in
                 await inspection.wait()
                 return needsReset ? CustomNetworkRecovery(archive: Data()) : nil
             }
-            host.controller.recoverCustomNetworks = { _, _ in XCTFail("Unexpected reset") }
+            host.actions.recover = { _, _ in XCTFail("Unexpected reset") }
             host.controller.repairCustomNetworks()
             await fulfillment(of: [host.authentication.cancelled], timeout: 3)
             host.authentication.complete()
@@ -153,14 +194,14 @@ final class AccountsListViewControllerTests: XCTestCase {
             defer { gate.resolve(()) }
             let entered = expectation(description: "Recovery inspection started")
             let returned = expectation(description: "Recovery inspection returned")
-            controller.prepareCustomNetworkRecovery = { _ in
+            host.actions.prepareRecovery = { _ in
                 entered.fulfill()
                 await gate.wait()
                 XCTAssertTrue(Task.isCancelled)
                 returned.fulfill()
                 return CustomNetworkRecovery(archive: Data())
             }
-            controller.recoverCustomNetworks = { _, _ in XCTFail("A retired repair reset networks") }
+            host.actions.recover = { _, _ in XCTFail("A retired repair reset networks") }
             controller.repairCustomNetworks()
             await fulfillment(of: [entered], timeout: 3)
             if lock {
@@ -179,8 +220,8 @@ final class AccountsListViewControllerTests: XCTestCase {
     func testCustomNetworkResetConfirmationCannotOutliveWalletAccess() async throws {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
-        host.controller.prepareCustomNetworkRecovery = { _ in CustomNetworkRecovery(archive: Data()) }
-        host.controller.recoverCustomNetworks = { _, _ in XCTFail("Stale confirmation reset networks") }
+        host.actions.prepareRecovery = { _ in CustomNetworkRecovery(archive: Data()) }
+        host.actions.recover = { _, _ in XCTFail("Stale confirmation reset networks") }
         host.controller.repairCustomNetworks()
         await expectEventually { host.sheetContains(Strings.resetCustomNetworks) }
 
@@ -194,7 +235,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
         host.access.keychain.readStatus = errSecInteractionNotAllowed
-        host.controller.prepareCustomNetworkRecovery = { _ in
+        host.actions.prepareRecovery = { _ in
             XCTFail("Inspected networks without a verified credential")
             return nil
         }
@@ -211,11 +252,11 @@ final class AccountsListViewControllerTests: XCTestCase {
             let host = try await WalletOperationRecoveryHost()
             defer { host.close() }
             var preparations = 0
-            host.controller.prepareCustomNetworkRecovery = { _ in
+            host.actions.prepareRecovery = { _ in
                 preparations += 1
                 return CustomNetworkRecovery(archive: Data())
             }
-            host.controller.recoverCustomNetworks = { _, _ in throw failure }
+            host.actions.recover = { _, _ in throw failure }
             host.controller.repairCustomNetworks()
             await expectEventually { host.sheetContains(Strings.resetCustomNetworks) }
             host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertSecondButtonReturn)
@@ -227,7 +268,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             XCTAssertTrue(host.sheetContains(message))
             host.window.endSheet(try XCTUnwrap(host.window.attachedSheet), returnCode: .alertFirstButtonReturn)
             await expectEventually { host.window.attachedSheet == nil }
-            host.controller.prepareCustomNetworkRecovery = { _ in preparations += 1; return nil }
+            host.actions.prepareRecovery = { _ in preparations += 1; return nil }
 
             host.controller.repairCustomNetworks()
 
@@ -239,6 +280,75 @@ final class AccountsListViewControllerTests: XCTestCase {
     private func editableField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.isEditable { return field }
         return view.subviews.lazy.compactMap { self.editableField(in: $0) }.first
+    }
+
+    func testReturningFromImportPreservesWalletServicesAccessAndHandlers() async throws {
+        try await assertAccountsReturn { original, window in
+            _ = original.perform(NSSelectorFromString("didClickImportAccount"))
+            let importer = try XCTUnwrap(window.contentViewController as? ImportViewController)
+            importer.cancel()
+        }
+    }
+
+    func testReturningFromAccountEditorPreservesWalletServicesAccessAndHandlers() async throws {
+        try await assertAccountsReturn { original, window in
+            let header = try XCTUnwrap(original.tableView.rowView(atRow: 0, makeIfNecessary: true))
+            original.didClickEditAccounts(sender: header)
+            let editor = try XCTUnwrap(window.contentViewController as? EditAccountsViewController)
+            editor.cancelEditing()
+        }
+    }
+
+    private func assertAccountsReturn(_ navigate: (AccountsListViewController, NSWindow) throws -> Void) async throws {
+        let manager = try await accountSelectionWalletsManager()
+        let wallet = try XCTUnwrap(manager.wallets.first)
+        let account = try XCTUnwrap(wallet.accounts.first)
+        let access = NativeWalletAccess(try unlockedWalletAccessForTesting())
+        let session = try access.requireCurrentAccess()
+        var saved = [String]()
+        let names = AccountNames(wallet: { _ in "Test wallet" }, account: { _, _ in "Test account" })
+        let services = WalletListServices.testing(wallets: manager, names: names, rename: { target, selected, name, current in
+            XCTAssertTrue(target.hasSameAccountSource(as: wallet))
+            XCTAssertEqual(selected, account)
+            XCTAssertTrue(current === session)
+            saved.append(name)
+        })
+        var openedURLs = [URL]()
+        var authentications = [AuthenticationReason]()
+        let original = AccountsListViewController(access: access, services: services, openExplorer: { openedURLs.append($0) },
+            authenticate: { _, reason, _ in
+                authentications.append(reason)
+                return nil
+            })
+        let window = accountSelectionWindow(controller: original)
+        defer { window.close() }
+        try navigate(original, window)
+        let returned = try XCTUnwrap(window.contentViewController as? AccountsListViewController)
+        XCTAssertFalse(original === returned)
+        XCTAssertEqual(returned.walletAccess.generation, access.generation)
+        let header = try XCTUnwrap(returned.tableView.rowView(atRow: 0, makeIfNecessary: true) as? AccountsHeaderRowView)
+        XCTAssertEqual(header.titleButton.title, "Test wallet")
+        let owner = try XCTUnwrap(window.windowController as? WalletWindowController)
+        owner.approvalPeer = PeerMeta(title: "wallet.example")
+        let explore = NSSelectorFromString("didClickViewOnExplorer:")
+        let explorerItem = try XCTUnwrap(returned.menuForRow(1)?.items.first { $0.action == explore })
+        _ = returned.perform(explore, with: explorerItem)
+        XCTAssertEqual(openedURLs, [try XCTUnwrap(account.coin.explorersFor(address: account.address).first?.1)])
+
+        returned.didClickRemoveWallet(sender: header)
+        let warning = try XCTUnwrap(window.attachedSheet)
+        window.endSheet(warning, returnCode: .alertFirstButtonReturn)
+        await expectEventually { authentications == [.removeWallet] }
+
+        let rename = NSSelectorFromString("didClickEditAccountName:")
+        let item = try XCTUnwrap(returned.menuForRow(1)?.items.first { $0.action == rename })
+        _ = returned.perform(rename, with: item)
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let field = try XCTUnwrap(sheet.contentView.flatMap { editableField(in: $0) })
+        XCTAssertEqual(field.stringValue, "Test account")
+        field.stringValue = "Savings"
+        window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        await expectEventually { saved == ["Savings"] }
     }
 
     func testNameEditorOnlySavesChangedText() async throws {
@@ -351,7 +461,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             let host = try await WalletOperationRecoveryHost()
             defer { host.close() }
             var authentications = 0
-            host.controller.authenticate = { _, _, _ in authentications += 1; return nil }
+            host.actions.authenticate = { _, _, _ in authentications += 1; return nil }
             let remove = NSSelectorFromString("didClickRemoveAccount:")
             let item = try XCTUnwrap(host.controller.menuForRow(1)?.items.first { $0.action == remove })
             let warnings = Mutex([String]())
@@ -388,7 +498,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             defer { host.close() }
             let owner = try XCTUnwrap(host.window.windowController as? WalletWindowController)
             let peer = PeerMeta(title: "wallet.example")
-            host.controller.authenticate = { _, _, _ in
+            host.actions.authenticate = { _, _, _ in
                 XCTFail("Dismissing the warning must not authenticate a deletion")
                 return nil
             }
@@ -505,9 +615,9 @@ final class AccountsListViewControllerTests: XCTestCase {
         let current = try XCTUnwrap(host.manager.currentWallet(id: previous.id))
         XCTAssertFalse(current.hasSameAccountSource(as: previous))
         XCTAssertEqual(current.accounts, previous.accounts)
-        XCTAssertNotEqual(WalletAccountListRow.makeRows(wallets: [current]), WalletAccountListRow.makeRows(wallets: [previous]))
+        XCTAssertNotEqual(WalletAccountListRow.makeRows(sections: WalletAccountSection.sections(for: [current])), WalletAccountListRow.makeRows(sections: WalletAccountSection.sections(for: [previous])))
         var openedURLs = [URL]()
-        host.controller.openExplorer = { openedURLs.append($0) }
+        host.actions.openExplorer = { openedURLs.append($0) }
         let pasteboardChanges = NSPasteboard.general.changeCount
         _ = host.controller.perform(copy, with: copyItem)
         _ = host.controller.perform(explore, with: explorerItem)
@@ -565,7 +675,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let returned = expectation(description: "authentication returned after controller release")
         let gate = TestGate<Void>()
         defer { gate.resolve(()) }
-        host.controller.authenticate = { _, _, challenge in
+        host.actions.authenticate = { _, _, challenge in
             let grant = challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current }))
             return await withTaskCancellationHandler {
                 entered.fulfill()
@@ -601,7 +711,7 @@ final class AccountsListViewControllerTests: XCTestCase {
             defer { gate.resolve(()) }
             let replacement = HeldWalletAuthentication()
             defer { replacement.complete() }
-            host.controller.authenticate = { _, reason, challenge in
+            host.actions.authenticate = { _, reason, challenge in
                 let operation: WalletOperationRecoveryHost.Operation = reason == .removeWallet ? .delete : .export
                 if operation != firstOperation { return await replacement.run(challenge) }
                 let grant = challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current }))
@@ -724,14 +834,14 @@ final class AccountsListViewControllerTests: XCTestCase {
         checked.holdNextRead()
         host.reader.passwordData = duringAutomaticCheck ? Data("different password".utf8) : nil
         if duringAutomaticCheck {
-            NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+            NotificationCenter.default.post(name: .walletsChanged, object: nil)
         } else {
             button.performClick(nil)
         }
         await fulfillment(of: [checked.entered], timeout: 5)
         if duringAutomaticCheck { button.performClick(nil) }
         XCTAssertFalse(button.isEnabled)
-        NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+        NotificationCenter.default.post(name: .walletsChanged, object: nil)
         host.reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         checked.release()
 
@@ -766,7 +876,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let revision = host.manager.repository.validity.snapshot.revision
         automatic.holdNextRead()
         reads.withLock { $0 = 0 }
-        NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+        NotificationCenter.default.post(name: .walletsChanged, object: nil)
         await fulfillment(of: [automatic.entered], timeout: 5)
         XCTAssertTrue(button.isEnabled)
         XCTAssertFalse(host.didPerform(.export))
@@ -920,7 +1030,7 @@ final class AccountsListViewControllerTests: XCTestCase {
                     }
                 }
                 header.showMenu()
-                NotificationCenter.default.post(name: Notification.Name("walletsLoadStateChanged"), object: host.manager, userInfo: nil)
+                NotificationCenter.default.post(name: .walletsLoadStateChanged, object: host.manager, userInfo: nil)
                 XCTAssertTrue(host.controller.tableView.rowView(atRow: 0, makeIfNecessary: false) === header)
                 header.showMenu()
                 XCTAssertEqual(menuOpenCount, 2)
@@ -1270,7 +1380,8 @@ final class AccountsListViewControllerTests: XCTestCase {
         reader.walletData = Dictionary(uniqueKeysWithValues: ids.map { ($0, data) })
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
-        let controller = try managementController(manager: manager)
+        var openedURLs = [URL]()
+        let controller = try managementController(manager: manager, openExplorer: { openedURLs.append($0) })
         let window = accountSelectionWindow(controller: controller)
         defer { window.close() }
         let rows = controller.tableView.numberOfRows
@@ -1291,8 +1402,6 @@ final class AccountsListViewControllerTests: XCTestCase {
         let explorerItem = try XCTUnwrap(menu.items.first { $0.action == explore })
         XCTAssertTrue(copyItem.isEnabled)
         XCTAssertTrue(explorerItem.isEnabled)
-        var openedURLs = [URL]()
-        controller.openExplorer = { openedURLs.append($0) }
         _ = controller.perform(copy, with: copyItem)
         _ = controller.perform(explore, with: explorerItem)
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), manager.wallets.first?.accounts.first?.address)
@@ -1343,7 +1452,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let copyItem = try XCTUnwrap(menu.items.first { $0.action == copy })
         let explorerItem = try XCTUnwrap(menu.items.first { $0.action == explore })
         var openedURLs = [URL]()
-        host.controller.openExplorer = { openedURLs.append($0) }
+        host.actions.openExplorer = { openedURLs.append($0) }
         let rows = host.controller.tableView.numberOfRows
         host.reader.attributes = []
         host.reader.walletData = [:]
@@ -1461,7 +1570,7 @@ final class AccountsListViewControllerTests: XCTestCase {
         let host = try await WalletOperationRecoveryHost()
         defer { host.close() }
         let authenticated = expectation(description: "Backup grant issued")
-        host.controller.authenticate = { _, _, challenge in
+        host.actions.authenticate = { _, _, challenge in
             let status = Mutex(WalletCredentialIdentity.Status.current)
             let grant = challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { status.withLock { $0 } }))
             XCTAssertNotNil(grant)
@@ -1686,7 +1795,7 @@ final class AccountsListViewControllerTests: XCTestCase {
     }
 
     func testWalletListHidesApprovalControls() async throws {
-        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()), services: .testing())
         _ = controller.view
 
         controller.view.layoutSubtreeIfNeeded()
@@ -1695,8 +1804,8 @@ final class AccountsListViewControllerTests: XCTestCase {
     }
 
     func testWalletListKeyboardSelectionOpensMenuAndAllowsNextClick() async throws {
-        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
-        controller.walletsManager = try await accountSelectionWalletsManager()
+        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()),
+                                                    services: .testing(wallets: try await accountSelectionWalletsManager()))
         _ = controller.view
         let window = accountSelectionWindow(controller: controller)
         defer { window.close() }
@@ -1736,8 +1845,8 @@ final class AccountsListViewControllerTests: XCTestCase {
     }
 
     func testWalletListPendingMenuDoesNotOpenAfterSelectionClears() async throws {
-        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
-        controller.walletsManager = try await accountSelectionWalletsManager()
+        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()),
+                                                    services: .testing(wallets: try await accountSelectionWalletsManager()))
         _ = controller.view
         let window = accountSelectionWindow(controller: controller)
         defer { window.close() }
@@ -1811,8 +1920,8 @@ final class AccountsListViewControllerTests: XCTestCase {
     }
 
     func testWalletListCancelledDragClearsSelectionAndAllowsNextClick() async throws {
-        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
-        controller.walletsManager = try await accountSelectionWalletsManager()
+        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()),
+                                                    services: .testing(wallets: try await accountSelectionWalletsManager()))
         _ = controller.view
         let window = accountSelectionWindow(controller: controller)
         defer { window.close() }
@@ -1870,6 +1979,7 @@ private final class WalletOperationRecoveryHost {
     let inventory = HeldWalletInventory()
     let authentication = HeldWalletAuthentication()
     let manager: WalletsManager
+    let actions: WalletListFixture
     private var retainedController: AccountsListViewController?
     var controller: AccountsListViewController { retainedController! }
     let window: NSWindow
@@ -1939,8 +2049,8 @@ private final class WalletOperationRecoveryHost {
         })
         manager = WalletsManager(keychain: keychain, walletSourceMutator: RecoveryWalletSourceMutator(),
             notifications: .init(
-                postLocalChange: { NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil) },
-                postMutation: { NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil) },
+                postLocalChange: { NotificationCenter.default.post(name: .walletsChanged, object: nil) },
+                postMutation: { NotificationCenter.default.post(name: .walletsChanged, object: nil) },
                 startObserving: { _, _ in }, stopObserving: { _ in }, isExternalChange: { _ in false }
             ), authorityID: access.authorityID)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 400),
@@ -1948,10 +2058,12 @@ private final class WalletOperationRecoveryHost {
         window.isReleasedWhenClosed = false
         windowController = WalletWindowController(window: window)
         previousActivationPolicy = NSApp.activationPolicy()
-        retainedController = AccountsListViewController(access: NativeWalletAccess(access.access))
+        let actions = WalletListFixture { [authentication] _, _, challenge in await authentication.run(challenge) }
+        self.actions = actions
+        retainedController = AccountsListViewController(access: NativeWalletAccess(access.access),
+            services: .testing(wallets: manager, fixture: actions),
+            openExplorer: { actions.openExplorer($0) }, authenticate: { await actions.authenticate($0, $1, $2) })
         await assertWalletReload(manager)
-        controller.walletsManager = manager
-        controller.authenticate = { [authentication] _, _, challenge in await authentication.run(challenge) }
         windowController.bindAccess(access.access, unlock: {})
         window.contentViewController = controller
         do { try await activate() }

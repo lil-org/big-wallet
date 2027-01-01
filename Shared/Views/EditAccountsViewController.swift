@@ -3,7 +3,8 @@ import WalletDomain
 import WalletAuthority
 
 class EditAccountsViewController: WalletAccessViewController {
-    let walletsManager: WalletsManager
+    private let services: WalletListServices
+    private var walletsManager: WalletsManager { services.wallets }
     private let initialWallet: WalletSnapshot
     private(set) var previewState: AccountPreviewState?
     var makePreviewSession: @Sendable (WalletsManager, WalletSnapshot, WalletAccessSession) async throws -> any AccountPreviewSession = {
@@ -16,9 +17,18 @@ class EditAccountsViewController: WalletAccessViewController {
     private var isRetired = false
 
 #if os(macOS)
+    private let makeAccounts: AccountsListViewController.Factory
     let tableView = RightClickTableView()
     private lazy var scroll = tableView.makeScrollView(rowHeight: 32, size: NSSize(width: 210, height: 150))
     var getBackToRect: CGRect?
+
+    init(wallet: WalletSnapshot, services: WalletListServices, access: NativeWalletAccess,
+         makeAccounts: @escaping AccountsListViewController.Factory) {
+        self.services = services
+        self.makeAccounts = makeAccounts
+        initialWallet = wallet
+        super.init(access: access)
+    }
 
     override func loadView() {
         let preview = makePreview()
@@ -64,13 +74,13 @@ class EditAccountsViewController: WalletAccessViewController {
         retire()
         super.walletAccessDidLock()
     }
-#endif
 
-    init(wallet: WalletSnapshot, walletsManager: WalletsManager, access: NativeWalletAccess) {
-        self.walletsManager = walletsManager
+    init(wallet: WalletSnapshot, services: WalletListServices, access: NativeWalletAccess) {
+        self.services = services
         initialWallet = wallet
         super.init(access: access)
     }
+#endif
 
     required init?(coder: NSCoder) { nil }
 
@@ -168,8 +178,7 @@ class EditAccountsViewController: WalletAccessViewController {
 #if os(macOS)
         guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController,
               window.contentViewController === self else { closeOnAppearance = true; return }
-        let accounts = AccountsListViewController(access: walletAccess)
-        accounts.walletsManager = walletsManager
+        let accounts = makeAccounts(walletAccess)
         accounts.getBackToRect = getBackToRect
         window.installProtectedContent(accounts, access: walletAccess)
 #else
@@ -224,7 +233,7 @@ class EditAccountsViewController: WalletAccessViewController {
     private func row(at index: Int) -> AccountPreviewRow? {
         guard let previewState, previewState.accounts.indices.contains(index) else { return nil }
         let account = previewState.accounts[index]
-        return AccountPreviewRow(preview: previewState, account: account, title: account.nameOrCroppedAddress(walletId: previewState.wallet.id)) { [weak self] in
+        return AccountPreviewRow(preview: previewState, account: account, title: services.names.label(for: account, walletID: previewState.wallet.id)) { [weak self] in
             self?.toggle(index, expected: account)
         }
     }

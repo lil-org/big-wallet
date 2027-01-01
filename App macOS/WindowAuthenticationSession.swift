@@ -9,9 +9,17 @@ import Cocoa
 final class WindowAuthenticationSession: NSObject, NativeApprovalReviewTeardown, WalletAccessObserver {
     @MainActor
     struct Dependencies {
-        var credentials = ApplicationServices.shared.credentials
-        var attemptBiometrics: @MainActor (String, WalletAuthenticationChallenge) async -> WalletAuthenticationResult? = {
-            await WindowAuthenticationSession.attemptBiometrics(reason: $0, challenge: $1)
+        typealias Biometrics = @MainActor (String, WalletAuthenticationChallenge) async -> WalletAuthenticationResult?
+
+        let credentials: WalletCredentials
+        let attemptBiometrics: Biometrics
+
+        init(credentials: WalletCredentials, attemptBiometrics: Biometrics? = nil) {
+            self.credentials = credentials
+            self.attemptBiometrics = attemptBiometrics ?? { reason, challenge in
+                guard credentials.canUseBiometrics else { return nil }
+                return await credentials.attemptBiometrics(reason: reason, challenge: challenge)
+            }
         }
     }
 
@@ -40,7 +48,7 @@ final class WindowAuthenticationSession: NSObject, NativeApprovalReviewTeardown,
         challenge: WalletAuthenticationChallenge,
         review: NativeApprovalReview?,
         access: NativeWalletAccess,
-        dependencies: Dependencies = Dependencies()
+        dependencies: Dependencies
     ) {
         self.owner = owner
         self.reason = reason
@@ -60,12 +68,6 @@ final class WindowAuthenticationSession: NSObject, NativeApprovalReviewTeardown,
         closeObserver?.disable()
         walletAccess.controller.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
-    }
-
-    static func attemptBiometrics(reason: String, challenge: WalletAuthenticationChallenge) async -> WalletAuthenticationResult? {
-        let credentials = ApplicationServices.shared.credentials
-        guard credentials.canUseBiometrics else { return nil }
-        return await credentials.attemptBiometrics(reason: reason, challenge: challenge)
     }
 
     func run() async -> WalletAuthenticationResult {

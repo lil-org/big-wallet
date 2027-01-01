@@ -52,7 +52,10 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let wallet = try XCTUnwrap(fixture.manager.wallets.first)
         XCTAssertEqual(wallet.accounts.count, 2)
         let access = NativeWalletAccess(fixture.accessFixture.access)
-        let editor = EditAccountsViewController(wallet: wallet, walletsManager: fixture.manager, access: access)
+        let services = WalletListServices.testing(wallets: fixture.manager)
+        let editor = EditAccountsViewController(wallet: wallet, services: services, access: access) {
+            AccountsListViewController(access: $0, services: services)
+        }
         let window = AccountEditorWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -497,7 +500,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         var savingDuringPublication = [Bool]()
         var saveEnabledDuringPublication = [Bool]()
         let fixture = try AccountEditorFixture(postMutation: {
-            NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil)
+            NotificationCenter.default.post(name: .walletsChanged, object: nil)
             guard let controller = observedHost?.controller else { return XCTFail("Missing editor during save") }
 #if os(macOS)
             XCTAssertFalse(controller.previewState?.isSaving == false)
@@ -565,7 +568,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let finishedLayout = expectation(description: "Initial layout completes during store reload")
         let layout = TestGate<Void>()
         let controller = AccountEditorController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
-                                                 walletsManager: fixture.manager, access: NativeWalletAccess(fixture.accessFixture.access))
+                                                 services: .testing(wallets: fixture.manager), access: NativeWalletAccess(fixture.accessFixture.access))
         var firstLayout = true
         controller.waitForPreviewLayout = {
             guard firstLayout else { await Task.yield(); return }
@@ -661,7 +664,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
         let waitingForLayout = expectation(description: "Initial paging activation waits for layout")
         let layout = TestGate<Void>()
         let controller = AccountEditorController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
-                                                 walletsManager: fixture.manager, access: NativeWalletAccess(access.access))
+                                                 services: .testing(wallets: fixture.manager), access: NativeWalletAccess(access.access))
         var firstLayout = true
         controller.waitForPreviewLayout = {
             guard firstLayout else { await Task.yield(); return }
@@ -715,7 +718,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
             addTeardownBlock { try await fixture.tearDown() }
             await assertWalletReload(fixture.manager)
             let controller = AccountEditorController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
-                                                 walletsManager: fixture.manager, access: NativeWalletAccess(fixture.accessFixture.access))
+                                                 services: .testing(wallets: fixture.manager), access: NativeWalletAccess(fixture.accessFixture.access))
             func beginPresentation() {
                 controller.loadViewIfNeeded()
                 controller.beginAppearanceTransition(true, animated: true)
@@ -754,7 +757,7 @@ final class EditAccountsViewControllerTests: XCTestCase {
             previousKeyWindow?.makeKey()
         }
         let controller = EditAccountsViewController(wallet: try XCTUnwrap(fixture.manager.wallets.first),
-                                                    walletsManager: fixture.manager, access: NativeWalletAccess(fixture.accessFixture.access))
+                                                    services: .testing(wallets: fixture.manager), access: NativeWalletAccess(fixture.accessFixture.access))
         let navigation = controller.inNavigationController
         let editorPresented = expectation(description: "Editor presented")
         presenter.present(navigation, animated: false) { editorPresented.fulfill() }
@@ -851,7 +854,7 @@ private final class AccountEditorFixture {
 #endif
 
     init(beforeInventoryRead: @escaping @Sendable () -> Void = {}, beforeUpdate: @escaping @Sendable () -> OSStatus = { errSecSuccess }, postMutation: @escaping @MainActor @Sendable () -> Void = {
-        NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil, userInfo: nil)
+        NotificationCenter.default.post(name: .walletsChanged, object: nil, userInfo: nil)
     }) throws {
         let accessFixture = WalletAccessTestFixture(password: String(decoding: WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword, as: UTF8.self))
         self.accessFixture = accessFixture
@@ -901,7 +904,7 @@ private final class AccountEditorFixture {
             keychain: keychain,
             walletSourceMutator: sourceMutator,
             notifications: WalletStoreChangeNotifications(
-                postLocalChange: { NotificationCenter.default.post(name: Notification.Name("walletsChanged"), object: nil) },
+                postLocalChange: { NotificationCenter.default.post(name: .walletsChanged, object: nil) },
                 postMutation: postMutation,
                 startObserving: { _, _ in }, stopObserving: { _ in }, isExternalChange: { _ in false }
             ),
@@ -1018,14 +1021,17 @@ private final class AccountEditorHost {
          configure: (EditAccountsViewController) -> Void = { _ in }) throws {
         let initial = try XCTUnwrap(wallet ?? manager.wallets.first)
 #if os(macOS)
-        controller = EditAccountsViewController(wallet: initial, walletsManager: manager, access: NativeWalletAccess(access))
+        let services = WalletListServices.testing(wallets: manager)
+        controller = EditAccountsViewController(wallet: initial, services: services, access: NativeWalletAccess(access)) {
+            AccountsListViewController(access: $0, services: services)
+        }
         window = AccountEditorWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         windowController = WalletWindowController(window: window)
         windowController.bindAccess(access, unlock: {})
 #else
-        controller = AccountEditorController(wallet: initial, walletsManager: manager, access: NativeWalletAccess(access))
+        controller = AccountEditorController(wallet: initial, services: .testing(wallets: manager), access: NativeWalletAccess(access))
 #endif
         configure(controller)
         _ = controller.view

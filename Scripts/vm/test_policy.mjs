@@ -36,6 +36,7 @@ const storedRequestSuites = [
 export const APP_TEST_CLASS_PLATFORMS = {
     AccountPreviewStateTests: ["macos"],
     AccountsListViewControllerTests: ["macos"],
+    WalletListModelTests: platforms,
     WalletAccessControllerTests: platforms,
     OnboardingCancellationTests: ["macos"],
     WindowAuthenticationSessionTests: ["macos"],
@@ -71,7 +72,7 @@ export const TSAN_FOCUS = {
             "WalletAuthorityTests/WalletAuthorityRevocationLedgerTests", "WalletAuthorityTests/WalletsManagerPrivateKeyImportTests",
         ],
         app: [
-            "Tests macOS/AccountsListViewControllerTests", "Tests macOS/NativeAccountSelectionViewControllerTests",
+            "Tests macOS/WalletListModelTests", "Tests macOS/AccountsListViewControllerTests", "Tests macOS/NativeAccountSelectionViewControllerTests",
             "Tests macOS/NativeApprovalCoordinatorTests",
             ...Object.keys(approvalSuites).map(name => `Tests macOS/${name}`),
             "Tests macOS/TransactionApprovalCoordinatorTests",

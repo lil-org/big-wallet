@@ -3,16 +3,21 @@ import WalletDomain
 import WalletAuthority
 
 final class ImportViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletSecretForm {
-    @MainActor
-    struct Dependencies {
-        var validate = WalletImportState.validateInput
-        var prepareStore = WalletImportState.prepareStore
-        var importWallet = WalletImportState.importWallet
-        var runPasswordPrompt: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    private let store: any WalletImportStore
+    private let makeAccounts: AccountsListViewController.Factory
+    var runPasswordPrompt: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+
+    init(access: NativeWalletAccess, store: any WalletImportStore,
+         makeAccounts: @escaping AccountsListViewController.Factory) {
+        self.store = store
+        self.makeAccounts = makeAccounts
+        super.init(access: access)
     }
 
-    var dependencies = Dependencies()
+    required init?(coder: NSCoder) { nil }
+
     private(set) lazy var importState = WalletImportState(
+        store: store,
         readInput: { [weak self] in self?.textField.stringValue },
         validateAccess: { [weak self] in self?.validateManagementActions() == true },
         requireAccess: { [walletAccess] in try walletAccess.requireCurrentAccess() },
@@ -70,7 +75,7 @@ final class ImportViewController: WalletAccessViewController, NativeWalletProtec
 
     func submit() {
         guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        importState.submit(prepareStore: dependencies.prepareStore, importWallet: dependencies.importWallet) { reply in
+        importState.submit { reply in
             reply(showPasswordAlert())
         }
     }
@@ -98,7 +103,7 @@ final class ImportViewController: WalletAccessViewController, NativeWalletProtec
             Window.clearSecretInput(passwordTextField)
             if passwordPrompt === alert { passwordPrompt = nil }
         }
-        guard dependencies.runPasswordPrompt(alert) == .alertFirstButtonReturn,
+        guard runPasswordPrompt(alert) == .alertFirstButtonReturn,
               hasCurrentPresentation, walletAccess.beginAction() else { return nil }
         return passwordTextField.stringValue
     }
@@ -125,7 +130,7 @@ final class ImportViewController: WalletAccessViewController, NativeWalletProtec
     private func showAccountsList(newWalletId: String?) {
         guard validateManagementActions() else { return }
         guard let window = viewIfLoaded?.window?.windowController as? WalletWindowController else { return }
-        let accountsListViewController = AccountsListViewController(access: walletAccess)
+        let accountsListViewController = makeAccounts(walletAccess)
         accountsListViewController.newWalletId = newWalletId
         window.installProtectedContent(accountsListViewController, access: walletAccess)
     }
@@ -145,7 +150,7 @@ extension ImportViewController: NSTextFieldDelegate {
 
     func controlTextDidChange(_ obj: Notification) {
         guard importState.phase.acceptsInput, hasCurrentPresentation, walletAccess.beginAction() else { return }
-        importState.validate(using: dependencies.validate)
+        importState.validate()
     }
 
 }

@@ -44,20 +44,21 @@ func accountSelectionController(
 ) throws -> NativeAccountSelectionViewController {
     let session = NativeAccountSelectionSession(
         action: .init(coinType: coinType, selectedAccounts: selectedAccounts,
-            initiallyConnectedProviders: [], network: ApplicationServices.shared.networks.network(chainId: 1)),
+            initiallyConnectedProviders: [], network: AuthorityTestNetworks.ethereum),
         mode: mode, review: try nativeReviewForTesting(), completion: completion
     )
     let access = try access ?? NativeWalletAccess(unlockedWalletAccessForTesting())
-    let controller = NativeAccountSelectionViewController(accountSelection: session, access: access, walletsManager: manager)
+    let controller = NativeAccountSelectionViewController(accountSelection: session, access: access, walletsManager: manager,
+        names: .unnamed, networks: Networks(resolver: AuthorityTestNetworks.resolver))
     _ = controller.view
     return controller
 }
 
 @MainActor
-func managementController(manager: WalletsManager, access: NativeWalletAccess? = nil) throws -> AccountsListViewController {
+func managementController(manager: WalletsManager, access: NativeWalletAccess? = nil,
+                          openExplorer: @escaping @MainActor (URL) -> Void = { _ in XCTFail("Unexpected explorer launch") }) throws -> AccountsListViewController {
     let access = try access ?? NativeWalletAccess(unlockedWalletAccessForTesting())
-    let controller = AccountsListViewController(access: access)
-    controller.walletsManager = manager
+    let controller = AccountsListViewController(access: access, services: .testing(wallets: manager), openExplorer: openExplorer)
     _ = controller.view
     return controller
 }

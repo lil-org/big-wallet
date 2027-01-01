@@ -9,11 +9,10 @@ import XCTest
 @MainActor
 final class SecretAlertPresentationTests: XCTestCase {
     func testOwningSceneDeactivationRevokesControllerReveal() async throws {
-        try await withVisibleAccounts { controller, scene in
+        try await withVisibleAccounts { controller, scene, manager in
             let token = try XCTUnwrap(controller.beginSecretPresentation())
             let presentation = controller.secretPresentation
             let appeared = self.expectation(description: "Secret alert appeared")
-            let manager = controller.walletsManager
             let wallet = try XCTUnwrap(manager.wallets.first)
             let challenge = try await manager.makeExportChallenge(wallet: wallet, kind: .mnemonic)
             let grant = try XCTUnwrap(challenge.issueGrant(for: challenge.authorityID, credentialIdentity: .init(status: { .current })))
@@ -40,7 +39,7 @@ final class SecretAlertPresentationTests: XCTestCase {
     }
 
     func testOccupiedPresenterRetiresValidatedSecretWithoutReplacingTheActiveAlert() async throws {
-        try await withVisibleAccounts { controller, _ in
+        try await withVisibleAccounts { controller, _, _ in
             let other = UIAlertController(title: "Other action", message: nil, preferredStyle: .alert)
             other.addAction(UIAlertAction(title: Strings.ok, style: .default))
             controller.present(other, animated: false)
@@ -62,7 +61,7 @@ final class SecretAlertPresentationTests: XCTestCase {
     }
 
     func testNavigationRevokesExportBeforeControllerFinishesDisappearing() async throws {
-        try await withVisibleAccounts { controller, _ in
+        try await withVisibleAccounts { controller, _, _ in
             let token = try XCTUnwrap(controller.beginSecretPresentation())
             controller.beginAppearanceTransition(false, animated: true)
             defer { controller.endAppearanceTransition() }
@@ -75,19 +74,19 @@ final class SecretAlertPresentationTests: XCTestCase {
         }
     }
 
-    private func withVisibleAccounts(_ body: (AccountsListViewController, UIWindowScene) async throws -> Void) async throws {
+    private func withVisibleAccounts(_ body: (AccountsListViewController, UIWindowScene, WalletsManager) async throws -> Void) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
         let reader = KeychainCopyMatchingStub()
         reader.attributes = [reader.walletAttributes(id: "scene-reveal")]
         reader.walletData = ["scene-reveal": WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
         let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching))
         await assertWalletReload(manager)
-        controller.walletsManager = manager
+        let controller = AccountsListViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()),
+                                                    services: .testing(wallets: manager))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
@@ -99,7 +98,7 @@ final class SecretAlertPresentationTests: XCTestCase {
         await expectEventually { controller.validateSecretPresentation() }
         XCTAssertTrue(controller.viewIfLoaded?.window === window)
         XCTAssertTrue(controller.validateSecretPresentation())
-        try await body(controller, scene)
+        try await body(controller, scene, manager)
     }
 
     private final class Presenter: UIViewController {

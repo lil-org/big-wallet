@@ -10,9 +10,7 @@ extension WalletAccountCatalog {
 }
 
 extension Notification.Name {
-    static let walletsChanged = Notification.Name("walletsChanged")
     static let walletNamesChanged = Notification.Name("walletNamesChanged")
-    static let walletStoreChanged = Notification.Name("walletStoreChanged")
 }
 
 extension ResponseToExtension {

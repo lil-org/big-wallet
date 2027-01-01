@@ -51,10 +51,9 @@ final class AccountCellView: NSTableRowView {
         return target.isDescendant(of: labelView) ? self : target
     }
 
-    func setup(account: WalletAccount, walletId: String, isSelected: Bool, isDisabled: Bool,
+    func setup(account: WalletAccount, name: String?, isSelected: Bool, isDisabled: Bool,
                toggleSelection: ((AccountCellView) -> Void)? = nil) {
         self.toggleSelection = toggleSelection
-        let name = account.name(walletId: walletId)
         let accessibleName = [name, account.coin.name, account.address].compactMap { $0 }.joined(separator: ", ")
         if showsAccountSelection {
             let button = selectionButton ?? makeSelectionButton()

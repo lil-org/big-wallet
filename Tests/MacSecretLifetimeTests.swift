@@ -149,8 +149,8 @@ final class MacSecretLifetimeTests: XCTestCase {
             XCTAssertTrue(host.window.contentViewController is ImportViewController)
             switch end {
             case .removal:
-                let replacement = AccountsListViewController(access: NativeWalletAccess(host.fixture.access))
-                replacement.walletsManager = host.controller.walletsManager
+                let replacement = AccountsListViewController(access: NativeWalletAccess(host.fixture.access),
+                                                             services: .testing(wallets: host.manager))
                 host.windowController.installProtectedContent(replacement, access: replacement.walletAccess)
                 replacement.saveName(for: host.wallet) { _ in XCTFail("Started a duplicate rename after returning") }
             case .windowClose: host.window.close()
@@ -218,8 +218,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             ), authorityID: fixture.authorityID)
             await assertWalletReload(manager)
             XCTAssertEqual(manager.wallets.first?.accounts.count, 2)
-            var controller: AccountsListViewController? = AccountsListViewController(access: NativeWalletAccess(fixture.access))
-            controller?.walletsManager = manager
+            var controller: AccountsListViewController? = AccountsListViewController(access: NativeWalletAccess(fixture.access), services: .testing(wallets: manager))
             weak let retiredController = controller
             let window = SecretLifetimeWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -290,7 +289,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         let host = try ImportHost()
         defer { host.close() }
         var imports = 0
-        host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
+        host.importer.importWallet = { _, _, _ in imports += 1; return Self.wallet }
         let reads = host.fixture.keychain.passwordReadCount
         host.fixture.keychain.passwordData = Data("replacement".utf8)
 
@@ -315,7 +314,7 @@ final class MacSecretLifetimeTests: XCTestCase {
         let started = expectation(description: "import started")
         let result = TestGate<Result<WalletSnapshot, Error>>()
         defer { result.resolve(.failure(CancellationError())) }
-        host.controller.dependencies.importWallet = { input, password, _ in
+        host.importer.importWallet = { input, password, _ in
             XCTAssertEqual(input, "disposable import draft")
             XCTAssertNil(password)
             started.fulfill()
@@ -358,12 +357,12 @@ final class MacSecretLifetimeTests: XCTestCase {
         await assertWalletReload(manager, succeeds: false)
         var preparations = 0
         var imports = 0
-        host.controller.dependencies.prepareStore = {
+        host.importer.prepareStore = {
             preparations += 1
             if manager.isStoreReady { return true }
             return await manager.reloadFromStore()
         }
-        host.controller.dependencies.importWallet = { input, password, _ in
+        host.importer.importWallet = { input, password, _ in
             XCTAssertTrue(manager.isStoreReady)
             XCTAssertEqual(input, "recoverable import draft")
             XCTAssertNil(password)
@@ -400,14 +399,14 @@ final class MacSecretLifetimeTests: XCTestCase {
             let returned = expectation(description: "store recovery returned")
             let recovery = TestGate<Bool>()
             defer { recovery.resolve(false) }
-            host.controller.dependencies.prepareStore = {
+            host.importer.prepareStore = {
                 entered.fulfill()
                 let result = await recovery.wait()
                 returned.fulfill()
                 return result
             }
             var imports = 0
-            host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
+            host.importer.importWallet = { _, _, _ in imports += 1; return Self.wallet }
             let editor = try enter("cancelled recovery draft", in: host.controller.textField)
             await expectEventually { host.controller.importState.canSubmit }
             host.controller.submit()
@@ -449,7 +448,7 @@ final class MacSecretLifetimeTests: XCTestCase {
     func testOversizedImportExplainsTheLimitUntilTheInputIsCorrected() async throws {
         let host = try ImportHost()
         defer { host.close() }
-        host.controller.dependencies.validate = { $0 == "oversized" ? .inputTooLarge : .valid }
+        host.importer.validate = { $0 == "oversized" ? .inputTooLarge : .valid }
         _ = try enter("oversized", in: host.controller.textField)
         await expectEventually { host.controller.importState.inputError == Strings.importInputTooLarge }
         XCTAssertFalse(host.controller.importState.canSubmit)
@@ -465,14 +464,14 @@ final class MacSecretLifetimeTests: XCTestCase {
         let returned = expectation(description: "validation returned")
         let validation = TestGate<WalletsManager.InputValidationResult>()
         defer { validation.resolve(.invalid) }
-        host.controller.dependencies.validate = { _ in
+        host.importer.validate = { _ in
             entered.fulfill()
             let result = await validation.wait()
             returned.fulfill()
             return result
         }
         var imports = 0
-        host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
+        host.importer.importWallet = { _, _, _ in imports += 1; return Self.wallet }
         let editor = try enter("cancelled draft", in: host.controller.textField)
         await fulfillment(of: [entered], timeout: 2)
         let generation = host.fixture.access.generation
@@ -550,7 +549,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             let cancelled = expectation(description: "held import cancelled")
             let result = TestGate<Result<WalletSnapshot, Error>>()
             defer { result.resolve(.failure(CancellationError())) }
-            host.controller.dependencies.importWallet = { _, _, _ in
+            host.importer.importWallet = { _, _, _ in
                 try await withTaskCancellationHandler {
                     started.fulfill()
                     let value = await result.wait()
@@ -592,10 +591,10 @@ final class MacSecretLifetimeTests: XCTestCase {
         let host = try ImportHost()
         defer { host.close() }
         host.windowController.approvalPeer = PeerMeta(title: "fixture")
-        host.controller.dependencies.validate = { _ in .requiresPassword }
+        host.importer.validate = { _ in .requiresPassword }
         var passwordField: NSSecureTextField?
         var passwordEditor: NSTextView?
-        host.controller.dependencies.runPasswordPrompt = { alert in
+        host.controller.runPasswordPrompt = { alert in
             let field = alert.accessoryView as! NSSecureTextField
             passwordField = field
             alert.layout()
@@ -608,7 +607,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             return .alertFirstButtonReturn
         }
         let imported = expectation(description: "password cleared before import")
-        host.controller.dependencies.importWallet = { input, password, _ in
+        host.importer.importWallet = { input, password, _ in
             XCTAssertEqual(input, "encrypted wallet draft")
             XCTAssertEqual(password, "keystore-password")
             XCTAssertEqual(passwordField?.stringValue, "")
@@ -635,10 +634,10 @@ final class MacSecretLifetimeTests: XCTestCase {
     func testCancellingKeystorePromptClearsOnlyItsPassword() async throws {
         let host = try ImportHost()
         defer { host.close() }
-        host.controller.dependencies.validate = { _ in .requiresPassword }
+        host.importer.validate = { _ in .requiresPassword }
         var passwordField: NSSecureTextField?
         var passwordEditor: NSTextView?
-        host.controller.dependencies.runPasswordPrompt = { alert in
+        host.controller.runPasswordPrompt = { alert in
             let field = alert.accessoryView as! NSSecureTextField
             passwordField = field
             alert.layout()
@@ -651,7 +650,7 @@ final class MacSecretLifetimeTests: XCTestCase {
             return .alertSecondButtonReturn
         }
         var imports = 0
-        host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
+        host.importer.importWallet = { _, _, _ in imports += 1; return Self.wallet }
         _ = try enter("recoverable draft", in: host.controller.textField)
         await expectEventually { host.controller.importState.canSubmit }
 
@@ -694,12 +693,12 @@ final class MacSecretLifetimeTests: XCTestCase {
     func testLockDuringKeystorePromptClearsBothInputsAndRejectsItsConfirmation() async throws {
         let host = try ImportHost()
         defer { host.close() }
-        host.controller.dependencies.validate = { _ in .requiresPassword }
+        host.importer.validate = { _ in .requiresPassword }
         var imports = 0
-        host.controller.dependencies.importWallet = { _, _, _ in imports += 1; return Self.wallet }
+        host.importer.importWallet = { _, _, _ in imports += 1; return Self.wallet }
         var passwordField: NSSecureTextField?
         var passwordEditor: NSTextView?
-        host.controller.dependencies.runPasswordPrompt = { [weak host] alert in
+        host.controller.runPasswordPrompt = { [weak host] alert in
             guard let host else {
                 XCTFail("Import host disappeared before its prompt completed")
                 return .alertSecondButtonReturn
@@ -811,6 +810,7 @@ private final class NameSaveHost {
     let window: SecretLifetimeWindow
     let windowController: WalletWindowController
     let wallet: WalletSnapshot
+    let manager: WalletsManager
 
     init() async throws {
         try fixture.unlock()
@@ -818,11 +818,10 @@ private final class NameSaveHost {
         reader.attributes = [reader.walletAttributes(id: "name-save")]
         reader.walletData = ["name-save": WalletCoreProxyTestVectors.ownedMnemonicWalletJSON]
         reader.passwordData = WalletCoreProxyTestVectors.walletCoreJSONMnemonicPassword
-        let manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), authorityID: fixture.authorityID)
+        manager = WalletsManager(keychain: Keychain(copyMatching: reader.copyMatching), authorityID: fixture.authorityID)
         await assertWalletReload(manager)
         wallet = try XCTUnwrap(manager.wallets.first)
-        controller = AccountsListViewController(access: NativeWalletAccess(fixture.access))
-        controller.walletsManager = manager
+        controller = AccountsListViewController(access: NativeWalletAccess(fixture.access), services: .testing(wallets: manager))
         window = SecretLifetimeWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 400),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -840,15 +839,15 @@ private final class NameSaveHost {
 private final class ImportHost {
     let fixture = WalletAccessTestFixture()
     let controller: ImportViewController
+    let importer = WalletImportFixture()
     let window: SecretLifetimeWindow
     let windowController: WalletWindowController
 
     init() throws {
         try fixture.unlock()
-        controller = ImportViewController(access: NativeWalletAccess(fixture.access))
-        controller.dependencies.validate = { _ in .valid }
-        controller.dependencies.prepareStore = { true }
-        controller.dependencies.importWallet = { _, _, _ in throw CancellationError() }
+        controller = ImportViewController(access: NativeWalletAccess(fixture.access), store: importer) {
+            AccountsListViewController(access: $0, services: .testing())
+        }
         window = SecretLifetimeWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 300, height: 350),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

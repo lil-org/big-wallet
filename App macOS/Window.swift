@@ -66,7 +66,7 @@ final class WalletWindow: NSWindow {
 
 final class WalletWindowController: NSWindowController, WalletAccessObserver {
     var approvalPeer: PeerMeta?
-    let walletEdits = WalletWindowEdits()
+    let walletEdits = WalletListEdits()
     private(set) var currentAuthenticationSession: WindowAuthenticationSession?
     private(set) var walletAccess: WalletAccessController?
     private var unlock: (() -> Void)?
@@ -273,7 +273,7 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
         reason: AuthenticationReason,
         challenge: WalletAuthenticationChallenge,
         review: NativeApprovalReview? = nil,
-        dependencies: WindowAuthenticationSession.Dependencies = .init()
+        dependencies: WindowAuthenticationSession.Dependencies? = nil
     ) async -> WalletAuthenticationResult {
         guard currentAuthenticationSession == nil, !Task.isCancelled,
               review?.isActive != false,
@@ -284,7 +284,7 @@ final class WalletWindowController: NSWindowController, WalletAccessObserver {
         }
         let session = WindowAuthenticationSession(
             owner: window, reason: reason, challenge: challenge, review: review,
-            access: NativeWalletAccess(walletAccess), dependencies: dependencies
+            access: NativeWalletAccess(walletAccess), dependencies: dependencies ?? .init(credentials: walletAccess.credentials)
         )
         currentAuthenticationSession = session
         defer {

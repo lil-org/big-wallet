@@ -10,18 +10,18 @@ let isXCTestHostedLaunch = ProcessInfo.processInfo.environment["XCTestConfigurat
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
-    private lazy var walletsManager = ApplicationServices.shared.wallets
+    static let services = ApplicationServices()
     private var startupTask: Task<Void, Never>?
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         guard !isXCTestHostedLaunch else { return true }
         let backgroundTask = ApprovalBackgroundActivity.make(using: application)
-        startupTask = Task { [walletsManager] in
-            await walletsManager.start()
-            await ApplicationServices.shared.startVaultReconciliation(backgroundTask: backgroundTask, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
+        startupTask = Task { [services = Self.services] in
+            await services.wallets.start()
+            await services.startVaultReconciliation(backgroundTask: backgroundTask, protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification)
 #if BW_SAFARI_VM_TESTING
-            await ApplicationServices.shared.waitForVaultReconciliation()
-            await SafariVMMutations.shared.processPending()
+            await services.waitForVaultReconciliation()
+            await services.processPendingMutations()
 #endif
         }
         return true

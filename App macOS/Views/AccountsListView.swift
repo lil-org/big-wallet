@@ -13,15 +13,6 @@ final class AccountListPresentation {
         tableView = table
         scroll = table.makeScrollView(rowHeight: 40, size: NSSize(width: 250, height: 280))
     }
-
-    func updateLoadState(_ manager: WalletsManager, isLoading: Bool, isCreating: Bool = false, offersRecovery: Bool = false) {
-        guard !manager.isStoreReady || isCreating else { status = nil; return }
-        let failed: Bool
-        if case .failed = manager.loadState { failed = true } else { failed = false }
-        let retry = failed && !isLoading && !isCreating
-        status = WalletListStatus(message: offersRecovery ? Strings.walletRecoveryAvailable : (retry ? Strings.failedToLoad : Strings.loading),
-                                  showsRetry: failed, canRetry: retry, showsProgress: !retry)
-    }
 }
 
 struct AccountsListView<Header: View, Footer: View>: View {
@@ -208,9 +199,9 @@ enum WalletAccountListRow: Equatable {
         }
     }
 
-    static func makeRows(wallets: [WalletSnapshot]) -> [Self] {
+    static func makeRows(sections: [WalletAccountSection]) -> [Self] {
         var rows = [Self]()
-        for section in WalletAccountSection.sections(for: wallets) {
+        for section in sections {
             rows.append(section.mnemonicWallet.map(Self.mnemonicWalletHeader) ?? .privateKeyWalletsHeader)
             rows.append(contentsOf: section.entries.lazy.map { .account(wallet: $0.wallet, account: $0.account) })
         }

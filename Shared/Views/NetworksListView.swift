@@ -1,6 +1,4 @@
 import WalletDomain
-import WalletAuthority
-import WalletNetworking
 // ∅ 2026 lil org
 
 import SwiftUI
@@ -11,9 +9,7 @@ struct NetworksListView: View {
         case loading, failed, loaded([EthereumNetwork])
     }
 
-    private let mainnets = Networks.mainnets
-    private let testnets = Networks.testnets
-    private let pinned = Networks.pinned
+    private let networks: Networks
     @State private var custom = CustomLoadState.loading
     
 #if !os(macOS)
@@ -23,7 +19,7 @@ struct NetworksListView: View {
 
     private var offeredSelection: EthereumNetwork? {
         guard let selectedNetwork else { return nil }
-        if let bundled = Networks.allBundled.first(where: { $0.hasSameRoute(as: selectedNetwork) }) {
+        if let bundled = networks.allBundled.first(where: { $0.hasSameRoute(as: selectedNetwork) }) {
             return bundled
         }
         guard case .loaded(let networks) = custom else { return nil }
@@ -55,7 +51,8 @@ struct NetworksListView: View {
 #endif
     }
     
-    init(selectedNetwork: EthereumNetwork?, completion: @escaping ((EthereumNetwork?) -> Void)) {
+    init(selectedNetwork: EthereumNetwork?, networks: Networks, completion: @escaping (EthereumNetwork?) -> Void) {
+        self.networks = networks
         self._selectedNetwork = State(initialValue: selectedNetwork)
         self.completion = completion
     }
@@ -76,8 +73,8 @@ struct NetworksListView: View {
                     .accessibilityAddTraits(.isHeader)
             }
 #endif
-            networkSection(networks: pinned, title: Strings.pinned)
-            networkSection(networks: mainnets, title: Strings.mainnets)
+            networkSection(networks: networks.pinned, title: Strings.pinned)
+            networkSection(networks: networks.mainnets, title: Strings.mainnets)
             switch custom {
             case .loading:
                 ProgressView(Strings.loading)
@@ -91,13 +88,13 @@ struct NetworksListView: View {
                     networkSection(networks: networks, title: Strings.customNetworks)
                 }
             }
-            networkSection(networks: testnets, title: Strings.testnets)
+            networkSection(networks: networks.testnets, title: Strings.testnets)
         }
         .task(id: custom) {
             guard case .loading = custom else { return }
-            let networks = await ApplicationServices.shared.networks.loadCustomNetworksForSelection()
+            let loaded = await networks.loadCustom()
             guard !Task.isCancelled else { return }
-            custom = networks.map(CustomLoadState.loaded) ?? .failed
+            custom = loaded.map(CustomLoadState.loaded) ?? .failed
         }
 #if !os(macOS)
         .contentMargins(.top, 0, for: .scrollContent)

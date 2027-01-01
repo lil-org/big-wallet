@@ -115,11 +115,11 @@ final class WalletScreenTests: XCTestCase {
 #else
     func testWalletRootInstallsAuthenticationWithoutWaitingForTheFirstUnlock() throws {
         let fixture = WalletAccessTestFixture()
-        let root = MobileWalletRootViewController(access: fixture.access, registerWindow: { _ in })
+        let root = MobileWalletRootViewController(access: fixture.access, registerWindow: { _ in },
+                                                  makeAccounts: { _ in UIViewController() })
         root.loadViewIfNeeded()
         let navigation = try XCTUnwrap(root.content as? UINavigationController)
         let form = try XCTUnwrap(navigation.topViewController as? PasswordViewController)
-        form.credentials = fixture.credentials
         form.loadViewIfNeeded()
         XCTAssertTrue(form.access === fixture.access)
         XCTAssertTrue(form.passwordTextField.isSecureTextEntry)
@@ -136,13 +136,7 @@ final class WalletScreenTests: XCTestCase {
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         let fixture = WalletAccessTestFixture()
-        let form = PasswordViewController()
-        form.access = fixture.access
-        form.credentials = WalletCredentials(
-            keychain: fixture.keychain.keychain, messages: .testingEnglish, authorityID: fixture.authorityID,
-            vaultHost: SafariApprovalVaultHost(vault: SafariApprovalVault(fileURL: nil), sourceSnapshot: { nil }),
-            authentication: .init(canUseBiometrics: { false }, attemptBiometrics: { _ in .failed })
-        )
+        let form = PasswordViewController(access: fixture.access)
         var installations = 0
         let accounts = UIViewController()
         let root = MobileWalletRootViewController(

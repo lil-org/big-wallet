@@ -9,17 +9,22 @@ let screenshotMode = false
 @main
 struct Big_Wallet_visionOSApp: App {
     
-    private let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    private let services: ApplicationServices?
 
     init() {
-        guard !isTestHost else { return }
-        _ = MobileWalletSceneRegistry.shared
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            services = nil
+        } else {
+            let services = ApplicationServices()
+            self.services = services
+            _ = services.sceneRegistry
+        }
     }
-    
+
     var body: some Scene {
         WindowGroup {
-            if isTestHost { Color.clear }
-            else { WalletSceneView(access: ApplicationServices.shared.access) }
+            if let services { WalletSceneView(services: services) }
+            else { Color.clear }
         }
         .defaultSize(CGSize(width: 420, height: 555))
 
@@ -28,34 +33,34 @@ struct Big_Wallet_visionOSApp: App {
 
 private struct WalletSceneView: View {
     @Environment(\.scenePhase) private var scenePhase
-    let access: WalletAccessController
+    let services: ApplicationServices
 
     var body: some View {
-        WalletRootControllerWrapper(access: access)
+        WalletRootControllerWrapper(services: services)
             .task {
-                await ApplicationServices.shared.wallets.start()
+                await services.wallets.start()
                 guard !Task.isCancelled else { return }
                 let backgroundTask = ApprovalBackgroundActivity.make(using: .shared)
-                await ApplicationServices.shared.startVaultReconciliation(
+                await services.startVaultReconciliation(
                     backgroundTask: backgroundTask,
                     protectedDataDidBecomeAvailable: UIApplication.protectedDataDidBecomeAvailableNotification
                 )
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
-                access.validateCurrentAccess()
-                await ApplicationServices.shared.wallets.reloadForForeground()
+                services.access.validateCurrentAccess()
+                await services.wallets.reloadForForeground()
                 guard !Task.isCancelled else { return }
-                await ApplicationServices.shared.requests.performMaintenance()
+                await services.requests.performMaintenance()
             }
     }
 }
 
 private struct WalletRootControllerWrapper: UIViewControllerRepresentable {
-    let access: WalletAccessController
+    let services: ApplicationServices
 
     func makeUIViewController(context: Context) -> MobileWalletRootViewController {
-        MobileWalletRootViewController(access: access)
+        services.makeWalletRoot()
     }
 
     func updateUIViewController(_ uiViewController: MobileWalletRootViewController, context: Context) {}

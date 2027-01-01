@@ -639,7 +639,7 @@ final class PopupRequestSessionsTests: XCTestCase, PopupTestSupport {
             (.ethereum, "signTransaction", popupTransactionAction(), Strings.sendTransaction),
             (.ethereum, "addEthereumChain", .addEthereumChain(.init(chainToAdd: popupTestNetwork())), Strings.addNetwork),
         ]
-        let presenter = PopupApprovalStatePresenter(environment: popupPresentationEnvironment(), messages: ApplicationServices.shared.messages)
+        let presenter = PopupApprovalStatePresenter(environment: popupPresentationEnvironment(), messages: RuntimeResources.messages)
         for (index, item) in cases.enumerated() {
             let raw = try popupSnapshot(id: 430 + index, provider: item.0, method: item.1)
             let binding = try requestBindingForTesting(XCTUnwrap(raw.request))

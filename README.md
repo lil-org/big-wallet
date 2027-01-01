@@ -48,6 +48,16 @@ Protected screens capture the current access generation at creation. Pass the
 same `NativeWalletAccess` to child screens. Keep password and import text in the
 native editors so retirement can clear their drafts and editing history.
 
+The app and helper entry points own [ApplicationServices](Shared/Services/ApplicationServices.swift).
+Each screen takes its services at construction. Pass those services through
+navigation, including the return from account editing and import. On iOS all
+scenes share the app delegate's access controller and scene registry.
+
+[WalletListModel](Shared/Wallets/WalletListModel.swift) derives sections,
+status and actions from one wallet snapshot per render. Recheck the current
+wallet and access generation when a user invokes an action. A menu can stay
+open while a reload replaces its wallet.
+
 ### Testing
 
 Builds and tests run in the dedicated headless macOS VM. From the repository root:

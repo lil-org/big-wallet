@@ -41,7 +41,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()), store: WalletListServices.testing().wallets)
         let navigation = controller.inNavigationController
         let container = MobileTestWindowHost()
         window.rootViewController = container
@@ -91,8 +91,9 @@ final class MobileSecretLifetimeTests: XCTestCase {
 #endif
 
     func testImportScrollAreaTracksWrappedContentAfterResizing() async throws {
-        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
-        controller.validateWalletInput = { _ in .inputTooLarge }
+        let store = WalletImportFixture()
+        store.validate = { _ in .inputTooLarge }
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()), store: store)
         let navigation = controller.inNavigationController
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -126,7 +127,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
 
     func testOversizedImportExplainsTheLimitUntilTheInputIsCorrected() async throws {
         let controller = try makeImportController()
-        controller.validateWalletInput = { $0 == "oversized" ? .inputTooLarge : .valid }
+        controller.importer.validate = { $0 == "oversized" ? .inputTooLarge : .valid }
         controller.textView.text = "oversized"
         controller.textViewDidChange(controller.textView)
         await expectEventually { controller.importState.inputError == Strings.importInputTooLarge }
@@ -145,11 +146,11 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let preparing = expectation(description: "preparing store")
         let importing = expectation(description: "importing wallet")
         var imports = 0
-        controller.prepareStore = {
+        controller.importer.prepareStore = {
             preparing.fulfill()
             return await preparation.wait()
         }
-        controller.importWallet = { _, _, _ in
+        controller.importer.importWallet = { _, _, _ in
             imports += 1
             importing.fulfill()
             return try await result.value()
@@ -188,9 +189,9 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let prompt = LocalAuthentication.AlertRequest(show: { _, _ in shown.fulfill() },
             dismiss: { _, _, completion in completion() })
         controller.makePasswordPrompt = { prompt }
-        controller.validateWalletInput = { _ in .requiresPassword }
+        controller.importer.validate = { _ in .requiresPassword }
         var imports = 0
-        controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
+        controller.importer.importWallet = { _, _, _ in imports += 1; return self.wallet() }
         controller.textView.text = "encrypted import"
         controller.textViewDidChange(controller.textView)
         await expectEventually { controller.importState.canSubmit }
@@ -216,12 +217,12 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let controller = try makeImportController()
         var preparations = 0
         var imports = 0
-        controller.prepareStore = {
+        controller.importer.prepareStore = {
             preparations += 1
             if manager.isStoreReady { return true }
             return await manager.reloadFromStore()
         }
-        controller.importWallet = { input, password, _ in
+        controller.importer.importWallet = { input, password, _ in
             XCTAssertTrue(manager.isStoreReady)
             XCTAssertEqual(input, "recoverable import")
             XCTAssertNil(password)
@@ -259,13 +260,13 @@ final class MobileSecretLifetimeTests: XCTestCase {
             let entered = expectation(description: "store recovery entered")
             let returned = expectation(description: "store recovery returned")
             var imports = 0
-            controller.prepareStore = {
+            controller.importer.prepareStore = {
                 entered.fulfill()
                 let ready = await result.wait()
                 returned.fulfill()
                 return ready
             }
-            controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
+            controller.importer.importWallet = { _, _, _ in imports += 1; return self.wallet() }
             controller.textView.text = "discarded import"
             controller.textViewDidChange(controller.textView)
             await expectEventually { controller.importState.canSubmit }
@@ -291,7 +292,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let result = TestGate<WalletSnapshot>()
         let started = expectation(description: "import started")
         let completed = expectation(description: "completion delivered")
-        controller.importWallet = { input, password, _ in
+        controller.importer.importWallet = { input, password, _ in
             XCTAssertEqual(input, "disposable import")
             XCTAssertNil(password)
             started.fulfill()
@@ -327,7 +328,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let returned = expectation(description: "late import returned")
         var imports = 0
         var completions = 0
-        controller.importWallet = { _, _, _ in
+        controller.importer.importWallet = { _, _, _ in
             imports += 1
             started.fulfill()
             let wallet = await result.wait()
@@ -359,7 +360,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let controller = try makeImportController()
         let result = TestDeferred<WalletSnapshot>()
         let started = expectation(description: "import started")
-        controller.importWallet = { _, _, _ in
+        controller.importer.importWallet = { _, _, _ in
             started.fulfill()
             return try await result.value()
         }
@@ -384,7 +385,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             try fixture.unlock()
             let controller = try makeImportController(access: fixture.access)
             var imports = 0
-            controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
+            controller.importer.importWallet = { _, _, _ in imports += 1; return self.wallet() }
             if replaced { fixture.keychain.passwordData = Data("replacement".utf8) }
             else { fixture.keychain.readStatus = errSecInteractionNotAllowed }
             let passwordReads = fixture.keychain.passwordReadCount
@@ -425,9 +426,9 @@ final class MobileSecretLifetimeTests: XCTestCase {
             shown.fulfill()
         }, dismiss: { _, _, completion in finishDismissal = completion })
         controller.makePasswordPrompt = { prompt }
-        controller.validateWalletInput = { _ in .requiresPassword }
+        controller.importer.validate = { _ in .requiresPassword }
         var importCount = 0
-        controller.importWallet = { input, password, _ in
+        controller.importer.importWallet = { input, password, _ in
             importCount += 1
             XCTAssertEqual(input, "encrypted import")
             XCTAssertEqual(password, "keystore password")
@@ -465,9 +466,9 @@ final class MobileSecretLifetimeTests: XCTestCase {
             shown.fulfill()
         }, dismiss: { _, _, completion in finishDismissal = completion })
         controller.makePasswordPrompt = { prompt }
-        controller.validateWalletInput = { _ in .requiresPassword }
+        controller.importer.validate = { _ in .requiresPassword }
         var imports = 0
-        controller.importWallet = { _, _, _ in imports += 1; return self.wallet() }
+        controller.importer.importWallet = { _, _, _ in imports += 1; return self.wallet() }
         controller.textView.text = "encrypted import"
         controller.textViewDidChange(controller.textView)
         await expectEventually { controller.importState.canSubmit }
@@ -495,7 +496,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
             let started = expectation(description: "Return validation started")
             let returned = expectation(description: "Return validation returned")
             var validations = 0
-            controller.validateWalletInput = { input in
+            controller.importer.validate = { input in
                 XCTAssertEqual(input, "pending import")
                 validations += 1
                 if validations == 1 {
@@ -506,7 +507,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
                 }
                 return result
             }
-            controller.importWallet = { _, _, _ in
+            controller.importer.importWallet = { _, _, _ in
                 XCTFail("A dismissed Return action must not import")
                 throw Failure.failed
             }
@@ -573,8 +574,8 @@ final class MobileSecretLifetimeTests: XCTestCase {
             shown.fulfill()
         }, dismiss: { _, _, completion in finishDismissal = completion })
         controller.makePasswordPrompt = { prompt }
-        controller.validateWalletInput = { _ in .requiresPassword }
-        controller.importWallet = { _, _, _ in
+        controller.importer.validate = { _ in .requiresPassword }
+        controller.importer.importWallet = { _, _, _ in
             imported.fulfill()
             return try await result.value()
         }
@@ -606,9 +607,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
     func testPasswordDisappearanceWaitsForConfirmedTransitionBeforeClearingDrafts() {
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let controller = PasswordController()
-        controller.credentials = fixture.credentials
-        controller.access = fixture.access
+        let controller = PasswordController(access: fixture.access)
         controller.passwordToRepeat = "draft-password"
         controller.loadViewIfNeeded()
         controller.passwordTextField.text = "draft-password"
@@ -648,8 +647,9 @@ final class MobileSecretLifetimeTests: XCTestCase {
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()))
-        controller.validateWalletInput = { _ in .invalid }
+        let store = WalletImportFixture()
+        store.validate = { _ in .invalid }
+        let controller = ImportViewController(access: NativeWalletAccess(try unlockedWalletAccessForTesting()), store: store)
         let host = MobileTestWindowHost()
         window.rootViewController = host
         host.embed(controller)
@@ -706,9 +706,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         let fixture = WalletAccessTestFixture()
         fixture.keychain.passwordData = nil
-        let controller = PasswordViewController()
-        controller.credentials = fixture.credentials
-        controller.access = fixture.access
+        let controller = PasswordViewController(access: fixture.access)
         controller.passwordToRepeat = "confirmation draft"
         let host = MobileTestWindowHost()
         window.rootViewController = host
@@ -853,9 +851,7 @@ final class MobileSecretLifetimeTests: XCTestCase {
     }
 
     private func makeImportController(access: WalletAccessController? = nil) throws -> ImportController {
-        let controller = ImportController(access: NativeWalletAccess(try access ?? unlockedWalletAccessForTesting()))
-        controller.validateWalletInput = { _ in .valid }
-        controller.prepareStore = { true }
+        let controller = ImportController(testAccess: NativeWalletAccess(try access ?? unlockedWalletAccessForTesting()))
         controller.loadViewIfNeeded()
         return controller
     }
@@ -872,6 +868,14 @@ final class MobileSecretLifetimeTests: XCTestCase {
     private func wallet() -> WalletSnapshot { .init(id: "imported", isMnemonic: true, accounts: []) }
 
     private final class ImportController: ImportViewController {
+        let importer = WalletImportFixture()
+
+        init(testAccess: NativeWalletAccess) {
+            super.init(access: testAccess, store: importer)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
         var presentedAlerts = [UIAlertController]()
         var dismissals = 0
         var onDismiss: (() -> Void)?

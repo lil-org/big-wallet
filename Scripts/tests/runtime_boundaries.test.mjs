@@ -233,7 +233,8 @@ test("a target cannot link the same package product more than once", () => {
 test("Safari extension targets exclude application composition and singleton helpers", () => {
     const options = {root: "/fixture", sourceExists: () => true};
     for (const path of ["Shared/Services/ApplicationServices.swift", "Shared/Services/SafariVMApplicationServices.swift",
-        "Shared/Wallets/AccountNames.swift", "Shared/Ethereum/Networks.swift", "Shared/Services/ReviewRequester.swift"]) {
+        "Shared/Wallets/AccountNames.swift", "Shared/Wallets/WalletBackupRequest.swift", "Shared/Wallets/WalletListModel.swift", "Shared/Wallets/WalletListEdits.swift",
+        "Shared/Ethereum/Networks.swift", "Shared/Services/ReviewRequester.swift"]) {
         const app = project(path);
         assert.equal(validateProjectMembership(app, options), true);
         app.targets[0]["product-type"] = "app-extension";

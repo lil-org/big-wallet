@@ -6,9 +6,11 @@ import SwiftUI
 final class NativeAccountSelectionViewController: WalletAccessViewController, NativeWalletProtectedContent, WalletDialog {
     private var isRetired = false
     let accountSelection: NativeAccountSelectionSession
-    let walletsManager: WalletsManager
+    private let model: WalletListModel
+    private let names: AccountNames
+    private let networks: Networks
+    private var walletsManager: WalletsManager { model.wallets }
     var openWalletManagement: @MainActor () async -> Bool
-    private var loadTask: Task<Void, Never>?
     private(set) var managementTask: Task<Void, Never>?
     private var isOpeningWalletManagement = false
     private var cellModels = [CellModel]()
@@ -22,7 +24,6 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
     let list = AccountListPresentation()
     let presentation: AccountSelectionPresentation
     var tableView: RightClickTableView { list.tableView }
-    private var wallets: [WalletSnapshot] { walletsManager.walletsForDisplay }
     private var hasActivePresentation: Bool { !isRetired && accountSelection.review.isActive && !accountSelection.hasCompleted }
     private var hasCurrentPresentation: Bool { hasActivePresentation && walletAccess.hasCurrentPresentation }
     private var hasReadySelection: Bool { hasCurrentPresentation && walletsManager.isStoreReady }
@@ -31,12 +32,16 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
     init(
         accountSelection: NativeAccountSelectionSession,
         access: NativeWalletAccess,
-        walletsManager: WalletsManager = ApplicationServices.shared.wallets,
+        walletsManager: WalletsManager,
+        names: AccountNames,
+        networks: Networks,
         openWalletManagement: @escaping @MainActor () async -> Bool = DockAppLauncher.openDockApp
     ) {
         self.accountSelection = accountSelection
         presentation = AccountSelectionPresentation(mode: accountSelection.mode)
-        self.walletsManager = walletsManager
+        model = WalletListModel(wallets: walletsManager, access: access, purpose: .selection)
+        self.names = names
+        self.networks = networks
         self.openWalletManagement = openWalletManagement
         super.init(access: access)
     }
@@ -53,18 +58,13 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         cellModels.removeAll()
         presentation.origin.setApprovalOrigin(nil)
         list.status = nil
-        NotificationCenter.default.removeObserver(self)
         if isViewLoaded {
             tableView.reloadData()
             Window.clearText(in: view)
         }
     }
 
-    isolated deinit {
-        loadTask?.cancel()
-        managementTask?.cancel()
-        NotificationCenter.default.removeObserver(self)
-    }
+    isolated deinit { managementTask?.cancel() }
 
     override func loadView() {
         hostWalletScreen(size: WalletWindowSize.selection) {
@@ -103,12 +103,13 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
 #if BW_SAFARI_VM_TESTING
         tableView.setAccessibilityIdentifier("safari.approval.accounts")
 #endif
-        if walletsManager.isStoreReady { validateSelectedAccounts() }
-        NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletsChanged, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(walletsChanged), name: .walletDisplayNamesChanged, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(walletLoadStateChanged), name: .walletsLoadStateChanged, object: walletsManager)
+        model.observe { [weak self] change in
+            guard let self, hasCurrentPresentation, change != .external else { return }
+            if change == .availability, !walletsManager.isStoreReady { cancelMenuTracking() }
+            updateLoadPresentation()
+        }
         updateLoadPresentation()
-        startLoadingIfNeeded()
+        model.startLoadingIfNeeded()
         if let account = accountSelection.selectedAccounts.first { scrollTo(specificWalletAccount: account) }
     }
 
@@ -116,14 +117,13 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         super.viewDidAppear()
         guard hasCurrentPresentation else { return }
         reloadHeader()
-        updateLoadStatus()
-        startLoadingIfNeeded()
+        list.status = model.presentation().status
+        model.startLoadingIfNeeded()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        loadTask?.cancel()
-        loadTask = nil
+        model.cancelLoad()
     }
 
     private func reloadHeader() {
@@ -174,11 +174,11 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         }
     }
 
-    private func updateCellModels() {
+    private func updateCellModels(_ state: WalletListModel.Presentation) {
         guard !isRetired else { return }
-        cellModels = WalletAccountListRow.makeRows(wallets: wallets).map(CellModel.wallet)
-        guard walletsManager.isStoreReady else { return }
-        if !wallets.contains(where: { $0.accounts.contains(where: accountCanBeSelected) }) {
+        cellModels = WalletAccountListRow.makeRows(sections: state.sections).map(CellModel.wallet)
+        guard state.store.isStoreReady else { return }
+        if !state.store.wallets.contains(where: { $0.accounts.contains(where: accountCanBeSelected) }) {
             cellModels.append(.approvalGuidance)
         }
         cellModels.append(.manageWallets)
@@ -238,7 +238,7 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
 
     private func showNetworksList() {
         guard let window = viewIfLoaded?.window, window.attachedSheet == nil else { return }
-        let networksList = NetworksListView(selectedNetwork: accountSelection.network) { [weak self] selectedNetwork in
+        let networksList = NetworksListView(selectedNetwork: accountSelection.network, networks: networks) { [weak self] selectedNetwork in
             self?.completeNetworkSelection(selectedNetwork)
         }
 
@@ -300,63 +300,29 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
         callCompletion(specificWalletAccounts: nil)
     }
 
-    @objc private func walletsChanged() {
-        guard validateUserActions() else { return }
-        if walletsManager.isStoreReady { validateSelectedAccounts() }
-        updateLoadPresentation()
-    }
-
-    @objc private func walletLoadStateChanged() {
-        guard validateUserActions() else { return }
-        if !walletsManager.isStoreReady { cancelMenuTracking() }
-        updateLoadPresentation()
-    }
-
     private func updateLoadPresentation() {
         guard hasCurrentPresentation else { return }
+        let state = model.presentation()
         let scroll = tableView.enclosingScrollView
         let origin = scroll?.contentView.bounds.origin
+        if state.store.isStoreReady { validateSelectedAccounts(in: state.store.wallets) }
         reloadHeader()
         updateBottomButtons()
-        updateCellModels()
+        updateCellModels(state)
         tableView.reloadData()
-        updateLoadStatus()
+        list.status = state.status
         if let scroll, let origin {
             scroll.contentView.scroll(to: origin)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
     }
 
-    private func startLoadingIfNeeded() {
-        switch walletsManager.loadState {
-        case .idle, .loading: loadWallets(retry: false)
-        case .ready, .failed: break
-        }
-    }
-
-    private func updateLoadStatus() {
-        guard hasCurrentPresentation else { return }
-        list.updateLoadState(walletsManager, isLoading: loadTask != nil)
-    }
-
     func retryWalletLoad() {
-        guard hasCurrentPresentation, walletAccess.beginAction() else { return }
-        loadWallets(retry: true)
+        guard hasCurrentPresentation, list.status?.canRetry == true else { return }
+        model.retry()
     }
 
-    private func loadWallets(retry: Bool) {
-        guard validateUserActions(), loadTask == nil else { return }
-        loadTask = Task { [weak self, walletsManager] in
-            if retry { await walletsManager.reloadFromStore() }
-            else { await walletsManager.start() }
-            guard let self, !Task.isCancelled, validateUserActions() else { return }
-            loadTask = nil
-            updateLoadPresentation()
-        }
-        if retry { updateLoadStatus() }
-    }
-
-    private func validateSelectedAccounts() {
+    private func validateSelectedAccounts(in wallets: [WalletSnapshot]) {
         let specificWalletAccounts = accountSelection.selectedAccounts
         for specificWalletAccount in specificWalletAccounts {
             if let wallet = wallets.first(where: { $0.id == specificWalletAccount.walletId }),
@@ -392,7 +358,7 @@ final class NativeAccountSelectionViewController: WalletAccessViewController, Na
 
     private func configureAccount(_ row: AccountCellView, wallet: WalletSnapshot, account: WalletAccount) {
         let item = SpecificWalletAccount(walletId: wallet.id, account: account)
-        row.setup(account: account, walletId: wallet.id, isSelected: accountSelection.selectedAccounts.contains(item),
+        row.setup(account: account, name: names.account(wallet.id, account), isSelected: accountSelection.selectedAccounts.contains(item),
                   isDisabled: !hasReadySelection || !accountCanBeSelected(account)) { [weak self] view in
             guard let self else { return }
             let index = tableView.row(for: view)
@@ -433,7 +399,7 @@ extension NativeAccountSelectionViewController: NSTableViewDataSource {
             return rowView
         case .wallet(.mnemonicWalletHeader(let wallet)):
             let rowView = tableView.reusableRow(AccountsHeaderRowView())
-            rowView.setup(wallet: wallet)
+            rowView.setup(wallet: wallet, name: names.wallet(wallet))
             return rowView
         case .wallet(.privateKeyWalletsHeader):
             let rowView = tableView.reusableRow(AccountsHeaderRowView())
@@ -469,8 +435,7 @@ extension NativeAccountSelectionViewController: NSTableViewDataSource {
 
 extension NativeAccountSelectionViewController: NativeApprovalReviewTeardown {
     func invalidateNativeApprovalReview() {
-        loadTask?.cancel()
-        loadTask = nil
+        model.retire()
         managementTask?.cancel()
         managementTask = nil
         guard isViewLoaded else { return }

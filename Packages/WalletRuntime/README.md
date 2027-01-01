@@ -657,8 +657,18 @@ run only for the current, installed destination.
 ### Account editing
 
 The UIKit and AppKit controllers use shared main-actor models in
-[`Shared/Wallets`](../../Shared/Wallets). Each account list owns its own
-creation, removal and custom network recovery state. The import screen owns
+[`Shared/Wallets`](../../Shared/Wallets). `WalletsManager.listSnapshot` samples
+store validity once and combines it with the published inventory. The
+[snapshot](Sources/WalletAuthority/WalletListSnapshot.swift) carries the
+displayed wallets and their verification results. A later reload leaves
+that snapshot unchanged. Commands check the current store again before use.
+
+`WalletListModel` observes load and wallet changes and handles retry. A mobile
+retry also waits for Safari vault reconciliation. Each account list owns
+creation, removal and custom network recovery state. `WalletListEdits` tracks
+pending renames and removals. On macOS the window owns those edits across
+screen replacements. On mobile the account controller owns them and can
+finish a rename while another screen covers the list. The import screen owns
 validation, password prompt replies and retries through `WalletImportState`.
 Native controllers present the prompts and handle window and scene changes.
 

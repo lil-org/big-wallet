@@ -6,27 +6,26 @@ import WalletNetworking
 
 @MainActor
 final class ApplicationServices {
-    static let shared = ApplicationServices()
-
     private let runtime: AuthorityRuntime
 #if BW_SAFARI_VM_TESTING
-    let prices = PriceService(fetchPrices: { ["ETH": 2_000] })
-#else
-    lazy var prices = PriceService(urlSession: WalletHTTPSession.make())
+    private let mutations = SafariVMMutations()
+    func processPendingMutations() async { await mutations.processPending(using: self) }
 #endif
 #if os(macOS)
-    let ethereum: EthereumTransactionPreparation
+#if BW_SAFARI_VM_TESTING
+    private let prices = PriceService(fetchPrices: { ["ETH": 2_000] })
+#else
+    private lazy var prices = PriceService(urlSession: WalletHTTPSession.make())
+#endif
+    private let ethereum: EthereumTransactionPreparation
     let runtimeIdentityDirectoryURL: URL?
 #endif
     var wallets: WalletsManager { runtime.wallets }
-    var metadata: WalletsMetadataService { runtime.metadata }
     var credentials: WalletCredentials { runtime.credentials }
     var requests: ExtensionBridge { runtime.requests }
-    var networks: NetworkResolver { runtime.networks }
-    var messages: AuthorityMessages { runtime.messages }
-    lazy var access = WalletAccessController(credentials: credentials)
+    private(set) lazy var access = WalletAccessController(credentials: credentials)
 
-    private init() {
+    init() {
         let configuration = RuntimeResources.configuration()
 #if BW_SAFARI_VM_TESTING
         let fixtures = SafariVMFixtures.shared
@@ -57,24 +56,44 @@ final class ApplicationServices {
 #endif
     }
 
+#if BW_SAFARI_VM_TESTING
     func invalidateNetworkCache() { runtime.invalidateNetworkCache() }
-    func rename(_ wallet: WalletSnapshot, account: WalletAccount?, to name: String, access: WalletAccessSession) async throws {
-        try await runtime.rename(wallet, account: account, to: name, access: access)
+#endif
+
+    private var accountNames: AccountNames {
+        AccountNames(wallet: runtime.metadata.getWalletName, account: runtime.metadata.getAccountName)
     }
 
-    func prepareCustomNetworkRecovery(access: WalletAccessSession) async throws -> CustomNetworkRecovery? {
-        try await runtime.prepareCustomNetworkRecovery(access: access)
-    }
-
-    func recoverCustomNetworks(_ recovery: CustomNetworkRecovery, access: WalletAccessSession) async throws {
-        try await runtime.recoverCustomNetworks(recovery, access: access)
+    private var walletList: WalletListServices {
+        WalletListServices(wallets: wallets, names: accountNames, rename: runtime.rename,
+                           prepareRecovery: runtime.prepareCustomNetworkRecovery, recover: runtime.recoverCustomNetworks)
     }
 
 #if os(macOS)
-    func makeNativeApprovalCoordinator(handle: RequestHandle, nativeDeliveryNonce: NativeDeliveryNonce) -> NativeApprovalCoordinator {
-        NativeApprovalCoordinator(authority: runtime.makeNativeApprovalAuthority(handle: handle, nativeDeliveryNonce: nativeDeliveryNonce))
+    func makeAgent() -> Agent {
+        let transactions = ApproveTransactionViewController.Services(operations: ethereum.makePreparationOperations(),
+            getBalance: ethereum.getBalance, prices: prices)
+        var approvals = Agent.ApprovalServices(wallets: wallets, names: accountNames, networks: Networks(resolver: runtime.networks),
+                                               transactions: transactions, messages: runtime.messages)
+#if BW_SAFARI_VM_TESTING
+        approvals.observeRetirement = { [requests] handle, identifier in
+            SafariVMFixtures.shared.observeApprovalRetirement(handle: handle, windowIdentifier: identifier, bridge: requests)
+        }
+#endif
+        return Agent(credentialDependencies: .init(access: access), walletList: walletList, approvalServices: approvals,
+                     makeApprovalCoordinator: { [runtime] handle, nonce in
+                         NativeApprovalCoordinator(authority: runtime.makeNativeApprovalAuthority(handle: handle, nativeDeliveryNonce: nonce))
+                     })
     }
 #else
+    private(set) lazy var sceneRegistry = MobileWalletSceneRegistry(access: access)
+
+    func makeWalletRoot() -> MobileWalletRootViewController {
+        MobileWalletRootViewController(access: access, registerWindow: sceneRegistry.register, makeAccounts: { [walletList] access in
+            AccountsListViewController(access: NativeWalletAccess(access), services: walletList).inNavigationController
+        })
+    }
+
     func startVaultReconciliation(backgroundTask: @escaping AuthorityRuntime.BackgroundTask,
                                   protectedDataDidBecomeAvailable: Notification.Name) async {
         await runtime.startVaultReconciliation(backgroundTask: backgroundTask, protectedDataDidBecomeAvailable: protectedDataDidBecomeAvailable)

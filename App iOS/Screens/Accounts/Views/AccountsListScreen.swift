@@ -2,9 +2,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class AccountsListPresentation {
-    enum State { case loading, failedToLoad, noData, hasData }
-
-    var state = State.loading
+    var state = WalletListModel.Content.loading
     var status: WalletListStatus?
     var canRetryLoad = false
     var showsNameFailure = false

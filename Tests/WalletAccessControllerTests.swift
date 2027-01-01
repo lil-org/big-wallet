@@ -50,7 +50,8 @@ final class WalletAccessTestFixture {
     let scheduler: Scheduler
     private let time = Clock()
 
-    init(authorityID: UUID = UUID(), password: String = "password") {
+    init(authorityID: UUID = UUID(), password: String = "password",
+         authentication: WalletCredentialAuthentication = .init(canUseBiometrics: { false }, attemptBiometrics: { _ in .failed })) {
         self.authorityID = authorityID
         self.password = password
         keychain.passwordData = Data(password.utf8)
@@ -58,9 +59,9 @@ final class WalletAccessTestFixture {
 #if os(iOS) || os(visionOS)
         let vault = SafariApprovalVault(fileURL: nil)
         let host = SafariApprovalVaultHost(vault: vault, sourceSnapshot: { nil })
-        credentials = WalletCredentials(keychain: keychain.keychain, messages: .testingEnglish, authorityID: authorityID, vaultHost: host, accessClock: { time.now })
+        credentials = WalletCredentials(keychain: keychain.keychain, messages: .testingEnglish, authorityID: authorityID, vaultHost: host, authentication: authentication, accessClock: { time.now })
 #else
-        credentials = WalletCredentials(keychain: keychain.keychain, messages: .testingEnglish, authorityID: authorityID, accessClock: { time.now })
+        credentials = WalletCredentials(keychain: keychain.keychain, messages: .testingEnglish, authorityID: authorityID, authentication: authentication, accessClock: { time.now })
 #endif
         let scheduler = Scheduler()
         self.scheduler = scheduler
